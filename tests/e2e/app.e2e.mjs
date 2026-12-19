@@ -466,6 +466,20 @@ test("대표가 직원을 내보내면 그 직원은 더 볼 수 없다 · 대�
   await pc1.waitForFunction(() => /맞지 않습니다/.test(document.querySelector("#auth-msg").textContent));
 });
 
+test("서버 설정이 있어도 ?demo= 시연은 로그인 없이 이 브라우저에서만 돈다", async () => {
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: "ko-KR" });
+  const page = await ctx.newPage();
+  const calls = [];
+  page.on("request", (r) => { if (/\/(auth|rest|functions)\/v1\//.test(r.url())) calls.push(r.url()); });
+  await page.goto(`${sb.url}/?demo=seed`);
+  await visible(page, "#view-inbox");
+  assert.equal(await page.isVisible("#view-auth"), false);
+  assert.match(await page.textContent("#data-info"), /확정 18일/);
+  assert.equal(await page.isVisible("#sync-status"), false);
+  assert.deepEqual(calls, [], "시연 중에는 서버를 부르지 않는다");
+  await ctx.close();
+});
+
 test("콘솔 오류 없음", () => {
   assert.deepEqual([...pc1.errors, ...pc2.errors], []);
 });

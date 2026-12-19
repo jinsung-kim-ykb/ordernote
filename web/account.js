@@ -247,6 +247,7 @@ export async function initServer(app) {
   async function gone(e) {
     if (!server.inApp) return;
     if (e.code === "no_org") {
+      server.sync?.forget();                       // 더는 이 유통사 사람이 아니다: 이 브라우저의 임시 저장도 지운다
       leaveApp(); forgetContext();
       try { server.me = await api.myContext(); } catch { server.me = { org: null }; }
       return showOrg("유통사에서 내보내졌거나 유통사가 삭제되어 더 이상 볼 수 없습니다.");
@@ -378,6 +379,12 @@ export async function initServer(app) {
     $("#acct-logout").addEventListener("click", () => logout());
     $("#acct-name").addEventListener("change", async (e) => {
       try { server.me = await api.setDisplayName(e.target.value.trim()); await renderAccount(); } catch (err) { acctError(err); }
+    });
+    // 대표가 설정에서 유통사 이름을 바꾸면 서버의 유통사 이름(직원 화면·삭제 확인에 쓰임)도 같이 바꾼다
+    $("#s-name").addEventListener("change", async (e) => {
+      const name = e.target.value.trim().slice(0, 40);
+      if (!server.inApp || server.me?.role !== "owner" || !name || name === server.me.org.name) return;
+      try { server.me = await api.renameOrg(name); rememberContext(server.me); await renderAccount(); } catch (err) { acctError(err); }
     });
     $("#invite-create").addEventListener("click", async () => {
       try { await api.createInvite(); await renderAccount(); } catch (e) { acctError(e); }

@@ -170,11 +170,11 @@ function aiEngineName() {
 }
 const SERVER_AI_NAME = "AI";   // 서버 모드의 AI 엔진 이름(모델은 서버 환경변수 ORDERNOTE_MODEL 이 정한다)
 
-async function makeExtractor(catalog, history) {
+async function makeExtractor(catalog, history, cachedOnly = false) {
   const s = state.ws.settings;
   const eng = effectiveEngine();
   const rule = new ON.RuleExtractor(catalog, history);
-  if (state.readOnly) return eng === "rule" ? rule : new FallbackExtractor(new CachedOnlyExtractor(aiEngineName()), rule);
+  if (cachedOnly) return eng === "rule" ? rule : new FallbackExtractor(new CachedOnlyExtractor(aiEngineName()), rule);
   if (eng === "claude") return new FallbackExtractor(new SampleExtractor(catalog, history, state.claudeSample), rule);
   if (eng === "llm" && SERVER) {
     // 서버 쪽 AI: 브라우저는 주문 원문·거래처·날짜만 보내고, 프롬프트는 서버가 그 유통사의 품목 사전으로 만든다.
@@ -390,9 +390,11 @@ function renderEngineLine() {
 
 // ============================================================ 처리
 let processing = false;
-let queued = false;
-async function process() {
-  if (processing) { queued = true; return; }
+let queued = null;
+/** 주문을 읽어 결과를 그린다. cachedOnly: AI 를 새로 부르지 않고 이미 읽어 둔 결과만 쓴다(읽기 전용 화면, 남의 저장분을 받아 다시 그릴 때). */
+async function process(opts = {}) {
+  const cachedOnly = state.readOnly || opts.cachedOnly === true;
+  if (processing) { queued = { cachedOnly: (queued ? queued.cachedOnly : true) && cachedOnly }; return; }   // 기다리는 요청 중 하나라도 '진짜 읽기'면 진짜로 읽는다
   const ws = state.ws;
   showError("");
   parseInput();
@@ -406,7 +408,7 @@ async function process() {
     if (IN_CLAUDE && ws.settings.engine === "claude" && state.claudeReady) await state.claudeReady;
     const catalog = new ON.Catalog(ws.items, ws.clientAliases);
     const history = Store.history(ws);
-    const extractor = await makeExtractor(catalog, history);
+    const extractor = await makeExtractor(catalog, history, cachedOnly);
     if (extractor.ai instanceof SampleExtractor) $("#progress").textContent = "Claude 응답 기다리는 중… (처음이면 허용 여부를 묻습니다)";
     const res = await ON.runOrders({
       orders: state.orders, catalog, history, extractor, concurrency: extractor.concurrency,
@@ -417,6 +419,7 @@ async function process() {
     render(res);
     const failed = res.resolved.filter((r) => r.사유.startsWith("구조화 실패"));
     if (state.readOnly) { $("#progress").textContent = extractor.fallbacks ? `편집 중인 사람이 아직 AI로 읽지 않은 ${extractor.fallbacks}건은 기본 방식으로 보여 줍니다` : ""; return; }
+    if (cachedOnly && extractor.fallbacks) { $("#progress").textContent = `아직 AI로 읽지 않은 ${extractor.fallbacks}건은 기본 방식으로 보여 줍니다 — '다시 읽기'를 누르면 AI로 읽습니다`; return; }
     const used = extractor.ai?.usage;      // 서버 쪽 AI: 오늘 유통사가 쓴 호출 수
     $("#progress").textContent = `다 읽었어요` + (extractor.fallbacks ? ` · AI가 못 읽은 ${extractor.fallbacks}건은 기본 방식으로` : "")
       + (used && used.limit ? ` · 오늘 AI 호출 ${used.used}/${used.limit}건` : "");
@@ -430,7 +433,7 @@ async function process() {
   } finally {
     processing = false;
     btn.disabled = false;
-    if (queued) { queued = false; process(); }
+    if (queued) { const q = queued; queued = null; process(q); }
   }
 }
 
@@ -1550,8 +1553,8 @@ async function applyRemote(ws, info = {}) {
   }
   showView(GATE_VIEWS.includes(prev) || !prev ? "inbox" : prev);  // 지금 보던 화면을 새 내용으로 다시 그린다
   parseInput();
-  if (state.orders.length && (effectiveEngine() === "rule" || Object.keys(ws.session.extracted).length)) await process();
-  else if (!state.orders.length) { state.result = null; $("#results").hidden = true; }
+  if (state.orders.length) await process({ cachedOnly: true });     // 남의 저장분 때문에 다시 그리는 것이므로 AI 를 새로 부르지 않는다(비용)
+  else { state.result = null; $("#results").hidden = true; }
 }
 
 // 키를 저장하지 않는 설정이면 저장 직전에 키를 뺀다
