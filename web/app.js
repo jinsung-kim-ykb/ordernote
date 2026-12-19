@@ -25,13 +25,16 @@ const MAX_PASTE = 300000;
 // 받침 유무로 조사를 고른다: 을/를, 은/는
 const particle = (word, withBatchim, without) => { const c = String(word).slice(-1).charCodeAt(0); const k = c >= 0xac00 && c <= 0xd7a3 ? (c - 0xac00) % 28 !== 0 : true; return k ? withBatchim : without; };
 
-const state = { ws: null, sample: null, gold: null, parsed: null, orders: [], result: null, claudeSample: undefined, claudeReady: null, view: null, server: null };
+const state = { ws: null, sample: null, gold: null, parsed: null, orders: [], result: null, claudeSample: undefined, claudeReady: null, view: null, server: null,
+  readOnly: false };   // readOnly: 서버 모드에서 다른 사람(또는 내 다른 창)이 오늘 작업을 편집 중 → 주문 처리 화면은 보기만
 
 // ============================================================ 저장
 let saveTimer = null;
 function doSave() {
   saveTimer = null;
   if (!state.ws) return false;
+  // 서버 모드: 이 브라우저에 임시 저장하고 바뀐 부분을 서버로 올린다. 저장 상태는 화면 위 한 줄(#sync-status)에 보인다.
+  if (SERVER) { state.server?.save(); return true; }
   const ok = Store.save(state.ws);
   const el = $("#storage-status");
   if (el) el.textContent = ok ? `마지막 저장 ${new Date().toLocaleTimeString("ko-KR")}.` : "저장 실패: 이 브라우저는 저장소를 막고 있습니다(시크릿 창?).";
@@ -44,8 +47,8 @@ function touch(immediate = false) {
   saveTimer = setTimeout(doSave, 300);
   return true;
 }
-async function flushSave() { if (saveTimer) { clearTimeout(saveTimer); doSave(); } }
-window.addEventListener("pagehide", flushSave);
+async function flushSave() { if (saveTimer) { clearTimeout(saveTimer); doSave(); } if (state.server) await state.server.flush(); }
+window.addEventListener("pagehide", () => { flushSave(); });
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flushSave(); });
 
 function showError(msg) {
@@ -154,10 +157,22 @@ function effectiveEngine() {
   return availableEngines().some((e) => e.id === want) ? want : "rule";
 }
 
+/** 읽기 전용 화면용: AI 를 새로 부르지 않는다. 편집 중인 사람이 이미 읽어 둔 결과(오늘 작업에 저장된 것)만 쓰고, 없는 주문은 기본 방식으로 보여 준다. */
+class CachedOnlyExtractor {
+  constructor(name) { Object.assign(this, { name, stopped: "" }); }
+  async extract() { throw Object.assign(new Error("아직 AI로 읽지 않음"), { retry: false }); }
+}
+
+function aiEngineName() {
+  const s = state.ws.settings;
+  return effectiveEngine() === "claude" ? "AI (claude.ai 계정)" : `AI (${s.model || "claude-opus-5-5"})`;
+}
+
 async function makeExtractor(catalog, history) {
   const s = state.ws.settings;
   const eng = effectiveEngine();
   const rule = new ON.RuleExtractor(catalog, history);
+  if (state.readOnly) return eng === "rule" ? rule : new FallbackExtractor(new CachedOnlyExtractor(aiEngineName()), rule);
   if (eng === "claude") return new FallbackExtractor(new SampleExtractor(catalog, history, state.claudeSample), rule);
   if (eng === "llm") {
     if (!s.apiKey) throw new Error("설정에서 Anthropic API 키를 넣거나 주문 읽는 방법을 '기본'으로 바꾸세요.");
@@ -216,7 +231,7 @@ function renderBanners() {
   const gate = GATE_VIEWS.includes(state.view);
   $("#sample-banner").hidden = !(ws && ws.settings.sample && !gate);
   const bb = $("#backup-banner");
-  if (!ws || ws.settings.sample || !ws.days.length || gate) { bb.hidden = true; return; }
+  if (!ws || ws.settings.sample || !ws.days.length || gate || SERVER) { bb.hidden = true; return; }   // 서버 모드에서는 데이터가 서버에 있다
   const last = ws.lastBackupAt ? new Date(ws.lastBackupAt) : null;
   const daysAgo = last ? Math.floor((Date.now() - last.getTime()) / 86400000) : null;
   const stale = daysAgo == null || daysAgo >= 3;
@@ -226,7 +241,7 @@ function renderBanners() {
 
 // ============================================================ 온보딩
 function startWorkspace(ws) {
-  ws.settings.유통사명 = ws.settings.유통사명 || $("#ob-name").value.trim().slice(0, 40) || "우리 유통사";
+  ws.settings.유통사명 = ws.settings.유통사명 || $("#ob-name").value.trim().slice(0, 40) || state.server?.me?.org?.name || "우리 유통사";
   ws.settings.onboarded = true;
   ws.createdAt = ws.createdAt || new Date().toISOString();
   state.ws = ws;
@@ -302,15 +317,19 @@ function currentRoles(stats, parsed) {
 
 function parseInput() {
   const ws = state.ws;
-  let text = $("#orders").value;
-  if (text.length > MAX_PASTE) { text = text.slice(0, MAX_PASTE); $("#orders").value = text; showError(`붙여넣은 글이 너무 길어 앞 ${MAX_PASTE.toLocaleString()}자만 읽습니다. 방을 나눠 붙여넣으세요.`); }
-  if (ws.session.ordersText !== text) {
-    if (text.trim() && !ws.session.startedAt) ws.session.startedAt = new Date().toISOString();
-    ws.session.ordersText = text;
-    touch();
+  // 읽기 전용(다른 사람이 편집 중)일 때는 서버에서 받은 오늘 작업을 그대로 읽기만 하고 아무것도 고치지 않는다
+  let text = state.readOnly ? (ws.session.ordersText || "") : $("#orders").value;
+  if (state.readOnly) { if ($("#orders").value !== text) $("#orders").value = text; }
+  else {
+    if (text.length > MAX_PASTE) { text = text.slice(0, MAX_PASTE); $("#orders").value = text; showError(`붙여넣은 글이 너무 길어 앞 ${MAX_PASTE.toLocaleString()}자만 읽습니다. 방을 나눠 붙여넣으세요.`); }
+    if (ws.session.ordersText !== text) {
+      if (text.trim() && !ws.session.startedAt) ws.session.startedAt = new Date().toISOString();
+      ws.session.ordersText = text;
+      touch();
+    }
+    if (!ws.session.baseDate) ws.session.baseDate = Store.today();
   }
-  if (!ws.session.baseDate) ws.session.baseDate = Store.today();
-  const parsed = Kakao.parseMessages(text, { baseDate: ws.session.baseDate });
+  const parsed = Kakao.parseMessages(text, { baseDate: ws.session.baseDate || Store.today() });
   state.parsed = parsed;
   const stats = Kakao.senderStats(parsed.messages);
   const { roles, inferred } = currentRoles(stats, parsed);
@@ -335,13 +354,14 @@ function renderSenders(stats, roles) {
   box.innerHTML = `<span class="muted small" style="align-self:center">발신자:</span>` + stats.map((s) => `
     <span class="sender ${roles[s.name] === "order" ? "" : "me"}">
       <span>${esc(s.name)} <span class="muted small">${s.count}</span></span>
-      <select data-sender="${esc(s.name)}" aria-label="${esc(s.name)} 역할">
+      <select data-sender="${esc(s.name)}" aria-label="${esc(s.name)} 역할" ${state.readOnly ? "disabled" : ""}>
         <option value="order" ${roles[s.name] === "order" ? "selected" : ""}>주문 거래처</option>
         <option value="me" ${roles[s.name] === "me" ? "selected" : ""}>우리 담당자</option>
         <option value="skip" ${roles[s.name] === "skip" ? "selected" : ""}>제외</option>
       </select>
     </span>`).join("");
   box.querySelectorAll("select").forEach((sel) => sel.addEventListener("change", () => {
+    if (state.readOnly) return;
     state.ws.session.senders[sel.dataset.sender] = sel.value;
     if (sel.value === "me" && !state.ws.settings.담당자이름.includes(sel.dataset.sender)) state.ws.settings.담당자이름.push(sel.dataset.sender);
     touch();
@@ -382,12 +402,13 @@ async function process() {
     if (extractor.ai instanceof SampleExtractor) $("#progress").textContent = "Claude 응답 기다리는 중… (처음이면 허용 여부를 묻습니다)";
     const res = await ON.runOrders({
       orders: state.orders, catalog, history, extractor, concurrency: extractor.concurrency,
-      cache: ws.session.extracted, resolutions: ws.session.resolutions,
+      cache: state.readOnly ? { ...ws.session.extracted } : ws.session.extracted, resolutions: ws.session.resolutions,
       onProgress: (done, total) => { $("#progress").textContent = `읽는 중 ${done}/${total}건`; },
     });
     state.result = res;
     render(res);
     const failed = res.resolved.filter((r) => r.사유.startsWith("구조화 실패"));
+    if (state.readOnly) { $("#progress").textContent = extractor.fallbacks ? `편집 중인 사람이 아직 AI로 읽지 않은 ${extractor.fallbacks}건은 기본 방식으로 보여 줍니다` : ""; return; }
     $("#progress").textContent = `다 읽었어요` + (extractor.fallbacks ? ` · AI가 못 읽은 ${extractor.fallbacks}건은 기본 방식으로` : "");
     if (extractor.stopped) showError(`${extractor.stopped} 남은 주문은 기본 방식으로 읽었습니다.`);
     else if (failed.length) showError(`${failed.length}건은 읽지 못해 확인할 줄로 보냈습니다. 첫 오류: ${failed[0].line.메모}`);
@@ -511,12 +532,13 @@ function renderConfirm(res, confs) {
     <div class="confirm-grid">${list.map((c, i) => `
     <article class="confirm ${status(c) === "sent" ? "sent" : ""}" id="confirm-card-${i}">
       <header><strong>${esc(c.client)}</strong>${c.pending ? `<span class="badge warn">확인 중 ${c.pending}</span>` : ""}${status(c) === "changed" ? `<span class="badge add">바뀜 — 다시 보내기</span>` : ""}
-        <label><input type="checkbox" data-sent="${esc(c.client)}" ${status(c) === "sent" ? "checked" : ""}> 보냄</label>
+        <label><input type="checkbox" data-sent="${esc(c.client)}" ${status(c) === "sent" ? "checked" : ""} ${state.readOnly ? "disabled" : ""}> 보냄</label>
         <button type="button" class="ghost small" data-copy="${i}">복사</button></header>
       <pre id="confirm-${i}">${esc(c.text)}</pre>
     </article>`).join("")}</div>`;
   panel.querySelectorAll("[data-sent]").forEach((cb) => cb.addEventListener("change", () => {
     const c = list.find((x) => x.client === cb.dataset.sent);
+    if (state.readOnly) return;
     if (cb.checked) sent[c.client] = confirmHash(c.text); else delete sent[c.client];
     touch(true); render(res);
   }));
@@ -530,7 +552,8 @@ function renderConfirm(res, confs) {
       const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range);
       b.textContent = "글을 선택했어요 · Ctrl+C";
     }
-    if (ok) {
+    if (ok && state.readOnly) setTimeout(() => (b.textContent = "복사"), 2000);   // 읽기 전용: 복사는 되지만 '보냄' 표시는 편집 중인 사람만
+    else if (ok) {
       sent[list[i].client] = confirmHash(list[i].text); touch(true);
       setTimeout(() => { render(res); const next = list.findIndex((c, j) => j > i && status(c) !== "sent"); if (next >= 0) $(`#confirm-card-${next}`)?.scrollIntoView({ block: "center" }); }, 600);
     } else setTimeout(() => (b.textContent = "복사"), 2000);
@@ -576,6 +599,7 @@ function renderDetail(res) {
 }
 
 function undoResolution(key) {
+  if (state.readOnly) return;
   const ws = state.ws;
   const res = hasOwn(ws.session.resolutions, key) ? ws.session.resolutions[key] : null;
   if (res?.learnedAlias) Store.forgetAlias(ws, res.learnedAlias.code, res.learnedAlias.alias, res.learnedAlias.scope); // 그때 배운 별칭도 같이 취소
@@ -607,7 +631,7 @@ function resetDialog() {
 
 function openResolve(key) {
   const r = state.result?.resolved.find((x) => x.key === key);
-  if (!r) return;
+  if (!r || state.readOnly) return;
   Object.assign(rd, { key, r, add: false });
   resetDialog();
   const q = queueRows(state.result);
@@ -633,7 +657,7 @@ function openResolve(key) {
 
 function openAdd(orderKey) {
   const order = state.result?.orders.find((o) => ON.orderKey(o) === orderKey);
-  if (!order) return;
+  if (!order || state.readOnly) return;
   const n = Object.keys(state.ws.session.resolutions).filter((k) => k.startsWith(`${orderKey}#add-`)).length + 1;
   Object.assign(rd, { key: `${orderKey}#add-${n}`, r: { order, line: { 품목명_원문: "", 수량: null, 단위: null }, 후보: [] }, add: true });
   resetDialog();
@@ -740,6 +764,7 @@ function pickNewItem() {
 }
 
 async function commitResolve() {
+  if (state.readOnly) return closeResolve();
   const ws = state.ws;
   let item = currentItem();
   const qty = parseFloat($("#rd-qty").value);
@@ -776,6 +801,7 @@ async function commitResolve() {
 }
 
 async function dismissResolve() {
+  if (state.readOnly) return closeResolve();
   state.ws.session.resolutions[rd.key] = { dismissed: true };
   touch(true);
   await process();
@@ -787,7 +813,7 @@ async function dismissResolve() {
 async function confirmDay() {
   const ws = state.ws;
   const res = state.result;
-  if (!res) return;
+  if (!res || state.readOnly) return;
   for (const o of res.orders) Store.ensureClient(ws, o.거래처, o.발신자);
   const rec = Store.confirmDay(ws, res);
   touch(true);
@@ -801,6 +827,7 @@ async function confirmDay() {
 
 let newDayArmed = null;
 function newDay() {
+  if (state.readOnly) return;
   const btn = $("#new-day");
   if (!newDayArmed) {
     newDayArmed = setTimeout(() => { newDayArmed = null; btn.textContent = "새 날 시작"; }, 5000);
@@ -1052,7 +1079,10 @@ function renderClients() {
   box.querySelectorAll("input[data-f]").forEach((inp) => inp.addEventListener("change", async () => {
     const name = inp.closest("tr").dataset.name;
     try {
-      if (inp.dataset.f === "name") Store.renameClient(ws, name, inp.value);
+      if (inp.dataset.f === "name") {
+        if (state.readOnly) throw new Error("거래처 이름은 오늘 작업을 편집 중인 사람만 바꿀 수 있습니다(오늘 주문에 붙은 결정도 함께 옮겨야 해서요).");
+        Store.renameClient(ws, name, inp.value);
+      }
       else if (inp.dataset.f === "kakao") ws.clients[name].표시이름 = inp.value.split(",").map((s) => s.trim().slice(0, 60)).filter((s) => s && s !== name);
       else if (inp.dataset.f === "erp") ws.clients[name].ERP코드 = inp.value.trim().slice(0, 30);
       else if (inp.dataset.f === "last") {
@@ -1136,6 +1166,10 @@ function renderSettings() {
   $("#engine-claude-btn").hidden = !avail.includes("claude");
   $$("#engine-choice button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.engine === s.engine)));
   $("#llm-opts").hidden = s.engine !== "llm" || !avail.includes("llm");
+  if (SERVER) {
+    $("#s-reset").hidden = true;      // 서버 데이터 삭제는 '계정 · 직원 → 탈퇴'에서(대표만)
+    $("#backup-hint").textContent = "데이터는 서버에 유통사 단위로 저장되고, 같은 유통사 사람끼리 함께 씁니다. 백업 파일은 따로 보관하거나 다른 곳으로 옮길 때 받으세요.";
+  }
   renderBackupStatus();
   state.server?.renderAccount();
 }
@@ -1302,7 +1336,7 @@ function bindSettings() {
         setTimeout(() => { importArmed = null; }, 20000);
         return;
       }
-      try { localStorage.setItem(`${Store.KEY}.prev`, JSON.stringify(cur || {})); } catch { /* ignore */ }
+      if (!SERVER) { try { localStorage.setItem(`${Store.KEY}.prev`, JSON.stringify(cur || {})); } catch { /* ignore */ } }
       importArmed = null;
       startWorkspace(ws);
     } catch (err) { showError(`백업 가져오기 실패: ${err.message}`); }
@@ -1321,6 +1355,7 @@ function bindSettings() {
     showView("onboard");
   });
   $("#leave-sample").addEventListener("click", () => {
+    if (state.readOnly) return;
     Store.leaveSample(state.ws);
     state.ws.session.deliveryDate = defaultDeliveryDate();
     state.result = null;
@@ -1363,15 +1398,16 @@ function bind() {
   });
   // 주문 입력: 타이핑은 인식만, 붙여넣기는 기본 방식일 때 바로 읽기
   let t = null;
-  $("#orders").addEventListener("input", () => { clearTimeout(t); t = setTimeout(parseInput, 250); });
-  $("#orders").addEventListener("paste", () => { setTimeout(() => { parseInput(); if (effectiveEngine() === "rule" && !(IN_CLAUDE && state.ws.settings.engine === "claude" && state.claudeSample === undefined) && state.orders.length) process(); }, 50); });
+  $("#orders").addEventListener("input", () => { if (state.readOnly) return; clearTimeout(t); t = setTimeout(parseInput, 250); });
+  $("#orders").addEventListener("paste", () => { if (state.readOnly) return; setTimeout(() => { parseInput(); if (effectiveEngine() === "rule" && !(IN_CLAUDE && state.ws.settings.engine === "claude" && state.claudeSample === undefined) && state.orders.length) process(); }, 50); });
   $("#load-sample-orders").addEventListener("click", async () => {
+    if (state.readOnly) return;
     try { const s = await loadSampleData(); $("#orders").value = s.orders; parseInput(); if (effectiveEngine() === "rule") process(); }
     catch (e) { showError(`샘플을 불러오지 못했습니다: ${e.message}`); }
   });
-  $("#clear-orders").addEventListener("click", () => { $("#orders").value = ""; parseInput(); });
-  $("#delivery-date").addEventListener("change", (e) => { state.ws.session.deliveryDate = Store.validDate(e.target.value) || defaultDeliveryDate(); e.target.value = state.ws.session.deliveryDate; touch(); parseInput(); if (state.result) process(); });
-  $("#run").addEventListener("click", process);
+  $("#clear-orders").addEventListener("click", () => { if (state.readOnly) return; $("#orders").value = ""; parseInput(); });
+  $("#delivery-date").addEventListener("change", (e) => { if (state.readOnly) return; state.ws.session.deliveryDate = Store.validDate(e.target.value) || defaultDeliveryDate(); e.target.value = state.ws.session.deliveryDate; touch(); parseInput(); if (state.result) process(); });
+  $("#run").addEventListener("click", () => { if (!state.readOnly) process(); });
   // 결과
   $$('[role="tab"]').forEach((tab) => tab.addEventListener("click", () => {
     $$('[role="tab"]').forEach((x) => x.setAttribute("aria-selected", String(x === tab)));
@@ -1473,8 +1509,38 @@ function closeWorkspace() {
 const serverHooks = {
   $, $$, esc, state, CONFIG, Store, ON, showView, showError, renderChrome,
   openLocal, openWorkspace, closeWorkspace, flushSave,
-  forgetServerData() { /* 3단계에서 채운다 */ },
+  applyRemote, saveFile, setReadOnly,
 };
+
+/** 오늘 작업을 다른 창이 편집 중이면 주문 처리 화면을 읽기 전용으로 바꾼다(보기·내려받기는 그대로). */
+function setReadOnly(flag) {
+  const changed = state.readOnly !== !!flag;
+  state.readOnly = !!flag;
+  document.body.classList.toggle("readonly", state.readOnly);
+  $("#orders").readOnly = state.readOnly;
+  $("#delivery-date").disabled = state.readOnly;
+  if (state.readOnly && $("#resolve-dialog").open) $("#resolve-dialog").close();
+  if (changed && state.ws && !GATE_VIEWS.includes(state.view)) { parseInput(); if (state.result) render(state.result); }
+}
+
+/** 서버에서 최신본을 받았을 때(다른 사람이 저장했거나, 충돌로 다시 불러왔을 때) 화면을 그 내용으로 바꾼다. */
+async function applyRemote(ws, info = {}) {
+  if ($("#resolve-dialog").open) $("#resolve-dialog").close();
+  const prev = state.view;
+  state.ws = ws;
+  ON.setDistributor(ws.settings.유통사명, ws.settings.confirmFooter);
+  if (!ws.settings.onboarded) { state.result = null; $("#results").hidden = true; renderChrome(); showView("onboard"); return; }
+  if (!ws.session.deliveryDate) ws.session.deliveryDate = defaultDeliveryDate();
+  renderChrome();
+  if (info.session !== false || GATE_VIEWS.includes(prev)) {      // 오늘 작업이 바뀌었을 때만 입력란을 바꾼다(치던 글을 건드리지 않게)
+    $("#orders").value = ws.session.ordersText || "";
+    $("#delivery-date").value = ws.session.deliveryDate;
+  }
+  showView(GATE_VIEWS.includes(prev) || !prev ? "inbox" : prev);  // 지금 보던 화면을 새 내용으로 다시 그린다
+  parseInput();
+  if (state.orders.length && (effectiveEngine() === "rule" || Object.keys(ws.session.extracted).length)) await process();
+  else if (!state.orders.length) { state.result = null; $("#results").hidden = true; }
+}
 
 // 키를 저장하지 않는 설정이면 저장 직전에 키를 뺀다
 const _save = Store.save;

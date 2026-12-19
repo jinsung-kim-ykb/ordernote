@@ -111,10 +111,238 @@
       revokeInvite: (code) => rpc("revoke_invite", { p_code: code }),
       deleteOrg: (confirmName) => rpc("delete_org", { p_confirm: confirmName }),
       deleteAccount: () => rpc("delete_account"),
+      // 저장
+      loadState: (workspace, session) => rpc("load_state", { p_workspace: !!workspace, p_session: !!session }),
+      saveWorkspace: (expected, data) => rpc("save_workspace", { p_expected: expected, p_data: data }),
+      saveSession: (expected, data, client) => rpc("save_session", { p_expected: expected, p_data: data, p_client: client }),
+      touchState: (client, claim, force) => rpc("touch_state", { p_client: client, p_claim: !!claim, p_force: !!force }),
+      releaseSession: (client) => rpc("release_session", { p_client: client }),
     };
   }
 
-  const api = { CloudError, createApi, describeError, MESSAGES };
+  // ============================================================ 동기화
+  // 화면의 작업공간(ws) 하나를 서버의 두 행(오래 가는 데이터 workspaces / 오늘 작업 sessions)과 맞춘다.
+  //
+  //  * 저장: save(ws) 를 부르면 먼저 이 브라우저에 임시 저장하고(끊겨도 남는다), 바뀐 조각만 서버로 올린다.
+  //  * 덮어쓰기 금지: 올릴 때 "내가 본 버전"을 같이 보낸다. 서버가 거부하면(다른 사람이 먼저 저장)
+  //    내 변경분은 따로 보관하고(getConflict) 최신본을 화면에 다시 올린다(onRemote). 말없이 지우지 않는다.
+  //  * 오늘 작업은 한 번에 한 창만 편집한다. 편집자가 아니면 오늘 작업을 올리지 않고 서버 것을 따라간다.
+  //  * 끊기면 '오프라인' 상태로 계속 일하고, 다시 연결되면 올린다. 그 사이 남이 저장했으면 위의 충돌 처리.
+  //
+  // 화면·타이머·네트워크와 떨어져 있어 Node 에서 가짜 서버로 테스트한다(web/cloud.test.cjs).
+  const CACHE_PREFIX = "ordernote.cloud.v1.";
+  const UNKNOWN = "\u0000";             // "서버에 올라간 내용을 모른다"(임시 저장에서 되살린 미저장분)
+
+  function createSync(opts) {
+    const { api, Store, orgId, userId, clientId } = opts;
+    const storage = opts.storage || null;
+    const now = opts.now || (() => Date.now());
+    const useTimers = opts.timers !== false;
+    const on = { status: opts.onStatus || (() => {}), remote: opts.onRemote || (() => {}), editor: opts.onEditor || (() => {}), gone: opts.onGone || (() => {}) };
+    const cacheKey = `${CACHE_PREFIX}${orgId}`;
+    const conflictKey = `${cacheKey}.conflict`;
+
+    const base = { ws: { version: -1, json: "{}" }, sess: { version: -1, json: "{}" } };         // 서버가 확인해 준 마지막 내용(-1 = 아직 모름)
+    const local = { wsJson: "{}", sessJson: "{}" };                                              // 화면의 지금 내용
+    let isEditor = false, editor = null, online = true, busy = false, stopped = false, started = false;
+    let savedAt = null, conflict = null, lastError = null, cacheOk = true, retryMs = 3000;
+    let pushTimer = null, pollTimer = null;
+    let chain = Promise.resolve();
+    const exclusive = (fn) => { const p = chain.then(fn, fn); chain = p.catch(() => {}); return p; };   // 올리기와 확인이 겹치지 않게 한 줄로
+
+    const splitJson = (ws) => { const s = Store.splitWorkspace(ws); return { wsJson: JSON.stringify(s.durable), sessJson: JSON.stringify(s.session) }; };
+    const parse = (json) => { try { return JSON.parse(json); } catch { return {}; } };
+    const currentWs = () => Store.joinWorkspace(parse(local.wsJson), parse(local.sessJson));
+    const dirtyWs = () => local.wsJson !== base.ws.json;
+    const dirtySess = () => isEditor && local.sessJson !== base.sess.json;
+    const pending = () => dirtyWs() || dirtySess();
+
+    function status() {
+      const state = conflict && now() - conflict.at < 15000 ? "conflict" : !online ? "offline" : lastError ? "error" : busy || pending() ? "saving" : "saved";
+      return { state, pending: pending(), savedAt, cacheOk, isEditor, editor, conflict, error: lastError };
+    }
+    const emitStatus = () => { try { on.status(status()); } catch { /* 화면 오류가 저장을 막지 않게 */ } };
+
+    function persist() {
+      if (!storage) return;
+      try {
+        storage.setItem(cacheKey, JSON.stringify({
+          v: 1, userId, at: now(), wsVersion: base.ws.version, sessVersion: base.sess.version,
+          dirtyWs: dirtyWs(), dirtySess: dirtySess(), wasEditor: isEditor,
+          durable: local.wsJson, session: isEditor ? local.sessJson : (base.sess.json === UNKNOWN ? local.sessJson : base.sess.json),
+        }));
+        cacheOk = true;
+      } catch { cacheOk = false; }
+    }
+    function readCache() {
+      if (!storage) return null;
+      try {
+        const c = JSON.parse(storage.getItem(cacheKey) || "null");
+        return c && c.v === 1 && c.userId === userId && typeof c.durable === "string" && typeof c.session === "string" ? c : null;
+      } catch { return null; }
+    }
+
+    /** 서버가 거부한 내 변경분을 보관한다(작업공간 전체를 되살릴 수 있게 다른 조각도 같이). */
+    function stash(part) {
+      let cur = null;
+      try { cur = JSON.parse((storage && storage.getItem(conflictKey)) || "null"); } catch { cur = null; }
+      if (!cur || !Array.isArray(cur.rejected)) cur = { durable: local.wsJson, session: local.sessJson, rejected: [] };
+      cur[part === "workspace" ? "durable" : "session"] = part === "workspace" ? local.wsJson : local.sessJson;
+      if (!cur.rejected.includes(part)) cur.rejected.push(part);
+      cur.at = now();
+      try { storage && storage.setItem(conflictKey, JSON.stringify(cur)); } catch { /* 보관하지 못해도 계속 */ }
+    }
+    function getConflict() {
+      try {
+        const cur = JSON.parse((storage && storage.getItem(conflictKey)) || "null");
+        if (!cur || !Array.isArray(cur.rejected)) return null;
+        return { at: cur.at, rejected: cur.rejected, ws: Store.joinWorkspace(parse(cur.durable), parse(cur.session)) };
+      } catch { return null; }
+    }
+    function clearConflict() { conflict = null; try { storage && storage.removeItem(conflictKey); } catch { /* ignore */ } emitStatus(); }
+
+    /** 서버에서 받은 조각을 화면 쪽 내용으로 삼는다. parts = { workspace?: {version, data}, session?: {version, data} } */
+    function adopt(parts) {
+      const ws = Store.joinWorkspace(parts.workspace ? parts.workspace.data : parse(local.wsJson), parts.session ? parts.session.data : parse(local.sessJson));
+      const j = splitJson(ws);
+      if (parts.workspace) { local.wsJson = j.wsJson; base.ws = { version: parts.workspace.version, json: j.wsJson }; }
+      if (parts.session) { local.sessJson = j.sessJson; base.sess = { version: parts.session.version, json: j.sessJson }; }
+      return ws;
+    }
+    const notifyRemote = (ws, info) => { if (started) { try { on.remote(ws, info); } catch (e) { lastError = e; } } };
+    const notifyEditor = () => { if (started) { try { on.editor({ isEditor, editor }); } catch { /* ignore */ } } };
+
+    function reject(part, r) {
+      stash(part);
+      const lostLock = part === "session" && r.reason === "not_editor";
+      if (lostLock) { isEditor = false; editor = r.editor || null; }
+      conflict = { at: now(), part, reason: r.reason, by: (r.editor && r.editor.name) || r.updated_by_name || "" };
+      const ws = adopt({ [part]: { version: r.version, data: r.data } });
+      notifyRemote(ws, { workspace: part === "workspace", session: part === "session", reason: r.reason });
+      if (lostLock) notifyEditor();
+    }
+
+    function fail(e) {
+      if (e && e.network) { online = false; return; }
+      if (e && ["no_org", "unauthorized", "not_authenticated"].includes(e.code)) { stopped = true; clearTimers(); try { on.gone(e); } catch { /* ignore */ } return; }
+      lastError = e;
+    }
+
+    async function pushInner() {
+      if (stopped || !pending()) return;
+      busy = true; emitStatus();
+      try {
+        if (dirtyWs()) {
+          const sent = local.wsJson;
+          const r = await api.saveWorkspace(base.ws.version, parse(sent));
+          if (r.ok) { base.ws = { version: r.version, json: sent }; savedAt = now(); } else reject("workspace", r);
+        }
+        if (dirtySess()) {
+          const sent = local.sessJson;
+          const r = await api.saveSession(base.sess.version, parse(sent), clientId);
+          if (r.ok) { base.sess = { version: r.version, json: sent }; savedAt = now(); } else reject("session", r);
+        }
+        online = true; retryMs = 3000;
+      } catch (e) { fail(e); }
+      finally { busy = false; persist(); emitStatus(); schedule(); }
+    }
+
+    /** 서버 상태 확인: 편집자 표시 갱신(heartbeat), 남이 저장한 최신본 받기, 밀린 저장 올리기. */
+    async function pollInner({ force = false } = {}) {
+      if (stopped) return;
+      try {
+        const wasEditor = isEditor;
+        const r = await api.touchState(clientId, true, force);
+        online = true; retryMs = 3000;
+        if (!r.member) return fail(new CloudError("no_org"));
+        const editorBefore = JSON.stringify([isEditor, editor && editor.user_id, editor && editor.client]);
+        isEditor = !!r.is_editor; editor = r.editor || null;
+        const need = {};
+        let reason = "remote";
+        if (wasEditor && !isEditor && local.sessJson !== base.sess.json) {
+          // 편집하던 중(오프라인 등)에 다른 창이 넘겨받았다: 내 미저장분은 보관하고 서버 것을 따른다
+          stash("session");
+          conflict = { at: now(), part: "session", reason: "not_editor", by: (editor && editor.name) || "" };
+          need.session = true; reason = "not_editor";
+        } else if (r.session_version !== base.sess.version && !dirtySess()) need.session = true;
+        if (r.workspace_version !== base.ws.version && !dirtyWs()) need.workspace = true;
+        if (need.workspace || need.session) {
+          const before = { ws: local.wsJson, sess: local.sessJson };
+          const st = await api.loadState(!!need.workspace, !!need.session);
+          // 받아 오는 사이에 화면에서 고친 조각은 덮지 않는다(다음 저장에서 버전 충돌로 가려진다)
+          const parts = {};
+          if (need.workspace && st.workspace && local.wsJson === before.ws) parts.workspace = st.workspace;
+          if (need.session && st.session && (local.sessJson === before.sess || !isEditor || reason === "not_editor")) parts.session = st.session;
+          if (parts.workspace || parts.session) notifyRemote(adopt(parts), { workspace: !!parts.workspace, session: !!parts.session, reason });
+        }
+        if (JSON.stringify([isEditor, editor && editor.user_id, editor && editor.client]) !== editorBefore) notifyEditor();
+      } catch (e) { fail(e); }
+      finally { persist(); emitStatus(); }
+      if (online && !stopped && pending() && !lastError) await pushInner(); else schedule();
+    }
+
+    function clearTimers() { clearTimeout(pushTimer); clearTimeout(pollTimer); pushTimer = pollTimer = null; }
+    function schedule() {
+      if (!useTimers || stopped || !started) return;
+      clearTimeout(pollTimer);
+      // 끊겼으면 점점 간격을 늘려 다시 시도(최대 30초). 연결돼 있으면 편집자는 15초, 보는 사람은 5초마다 확인.
+      const delay = !online ? retryMs : isEditor ? 15000 : 5000;
+      if (!online) retryMs = Math.min(retryMs * 2, 30000);
+      pollTimer = setTimeout(() => exclusive(pollInner), delay);
+    }
+    function schedulePush(delay) {
+      if (!useTimers || stopped) return;
+      clearTimeout(pushTimer);
+      pushTimer = setTimeout(() => exclusive(pushInner), delay);
+    }
+
+    return {
+      /** 시작: 임시 저장을 되살리고 서버와 맞춘다. 서버에 닿지 못하면 임시 저장으로 연다(offline: true). 둘 다 없으면 오류. */
+      async start() {
+        const cache = readCache();
+        if (cache) {
+          const j = splitJson(Store.joinWorkspace(parse(cache.durable), parse(cache.session)));
+          local.wsJson = j.wsJson; local.sessJson = j.sessJson;
+          base.ws = { version: cache.wsVersion, json: cache.dirtyWs ? UNKNOWN : j.wsJson };
+          base.sess = { version: cache.sessVersion, json: cache.dirtySess ? UNKNOWN : j.sessJson };
+          isEditor = !!cache.dirtySess;            // 미저장분이 있었다면 내가 편집하던 중이었다
+        }
+        await exclusive(pollInner);
+        if (!online) {
+          if (!cache) throw new CloudError("network", "서버에 연결하지 못했고 이 브라우저에 임시 저장된 데이터도 없습니다", { network: true });
+          isEditor = !!cache.wasEditor;            // 끊긴 채로 열었으면 하던 대로 이어서 일한다
+        }
+        started = true;
+        schedule();
+        emitStatus();
+        return { ws: currentWs(), offline: !online, isEditor, editor, conflict: getConflict() };
+      },
+      /** 화면의 현재 작업공간을 저장한다(임시 저장은 즉시, 서버는 잠깐 모았다가). */
+      save(ws) {
+        const j = splitJson(ws);
+        local.wsJson = j.wsJson;
+        if (isEditor) local.sessJson = j.sessJson;
+        lastError = null;
+        persist();
+        if (pending()) schedulePush(opts.pushDelay ?? 800);
+        emitStatus();
+        return cacheOk;
+      },
+      /** 밀린 저장을 지금 올린다(로그아웃·AI 호출 직전 등). */
+      async flush() { clearTimeout(pushTimer); for (let i = 0; i < 3 && pending() && online && !lastError && !stopped; i++) await exclusive(pushInner); return !pending(); },
+      poll: () => exclusive(pollInner),
+      /** 내가 이어서 하기: 다른 창이 편집 중이어도 넘겨받는다. */
+      takeOver: () => exclusive(() => pollInner({ force: true })),
+      async release() { if (isEditor) { try { await api.releaseSession(clientId); } catch { /* 90초 뒤 저절로 풀린다 */ } } },
+      stop() { stopped = true; clearTimers(); },
+      forget() { try { storage && storage.removeItem(cacheKey); storage && storage.removeItem(conflictKey); } catch { /* ignore */ } },
+      status, getConflict, clearConflict, hasPending: pending,
+      get isEditor() { return isEditor; },
+      get editor() { return editor; },
+    };
+  }
+
+  const api = { CloudError, createApi, createSync, describeError, MESSAGES, CACHE_PREFIX };
   root.OrderNoteCloud = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);

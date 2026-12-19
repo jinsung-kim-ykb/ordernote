@@ -49,8 +49,21 @@ export async function initServer(app) {
     auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true, flowType: "implicit", storageKey: "ordernote.auth" },
   });
   const api = Cloud.createApi(sb);
-  const server = { api, me: null, user: null, inApp: false };
+  const server = { api, me: null, user: null, inApp: false, sync: null };
+  state.server = server;                       // 작업공간을 열기 전에 걸어 둔다(여는 중의 저장도 서버 쪽으로 가게)
   let recovering = wantsRecovery;
+
+  // 이 창(탭)의 이름. 새로고침해도 같은 창이면 편집자 자리를 유지한다.
+  const clientId = (() => {
+    const make = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    try { const k = "ordernote.client"; let v = sessionStorage.getItem(k); if (!v) { v = make(); sessionStorage.setItem(k, v); } return v; } catch { return make(); }
+  })();
+  const safeStorage = (() => { try { localStorage.getItem("x"); return localStorage; } catch { return null; } })();
+  // 마지막으로 연 유통사(이름·역할). 인터넷이 끊긴 채로 열었을 때 임시 저장을 찾는 데 쓴다. 비밀값은 없다.
+  const LAST_KEY = "ordernote.cloud.last";
+  const rememberContext = (me) => { try { localStorage.setItem(LAST_KEY, JSON.stringify(me)); } catch { /* ignore */ } };
+  const lastContext = () => { try { const v = JSON.parse(localStorage.getItem(LAST_KEY) || "null"); return v && v.org && v.user_id ? v : null; } catch { return null; } };
+  const forgetContext = () => { try { localStorage.removeItem(LAST_KEY); } catch { /* ignore */ } };
 
   // ------------------------------------------------------------ 로그인 화면
   let authMode = "login";
@@ -61,6 +74,7 @@ export async function initServer(app) {
     newpw: { title: "새 비밀번호 정하기", submit: "비밀번호 바꾸기", fields: ["pw"], pw: "new-password" },
     sent: { title: "메일을 확인해 주세요", fields: [] },
     wait: { title: "오더노트", fields: [] },
+    retry: { title: "서버에 연결하지 못했습니다", submit: "다시 시도", fields: [] },
   };
   function setAuthMode(mode, msg = "") {
     authMode = mode;
@@ -78,10 +92,10 @@ export async function initServer(app) {
     $("#auth-submit").textContent = m.submit || "";
     $("#auth-to-signup").hidden = mode !== "login";
     $("#auth-to-reset").hidden = mode !== "login";
-    $("#auth-to-login").hidden = ["login", "wait", "newpw"].includes(mode);
+    $("#auth-to-login").hidden = ["login", "wait", "newpw", "retry"].includes(mode);
     if (mode === "signup" && pendingInvite() && !msg) $("#auth-msg").textContent = `초대 코드 ${pendingInvite()} 로 합류합니다. 가입하면 다음 화면에 코드가 채워져 있습니다.`;
     showView("auth");
-    if (mode !== "wait" && mode !== "sent") (m.fields.includes("name") ? $("#auth-name") : m.fields.includes("email") ? $("#auth-email") : $("#auth-pw")).focus();
+    if (m.fields.length) (m.fields.includes("name") ? $("#auth-name") : m.fields.includes("email") ? $("#auth-email") : $("#auth-pw")).focus();
   }
 
   async function submitAuth() {
@@ -94,7 +108,8 @@ export async function initServer(app) {
     if (authMode === "signup" && !$("#auth-agree").checked) return fail("이용약관과 개인정보처리방침에 동의해야 가입할 수 있습니다.");
     btn.disabled = true;
     try {
-      if (authMode === "login") { await api.auth.signIn(email, pw); await enter(); }
+      if (authMode === "retry") await enter();
+      else if (authMode === "login") { await api.auth.signIn(email, pw); await enter(); }
       else if (authMode === "signup") {
         const r = await api.auth.signUp(email, pw, $("#auth-name").value.trim().slice(0, 40), here());
         if (r.needsConfirm) setAuthMode("sent", `${email} 로 확인 메일을 보냈습니다. 메일의 링크를 누르면 가입이 끝납니다. (이미 가입한 주소라면 메일이 오지 않습니다 — 로그인해 주세요.)`);
@@ -133,39 +148,131 @@ export async function initServer(app) {
   /** 로그인된 상태에서: 소속을 확인하고 유통사 화면 또는 작업 화면으로. */
   async function enter(note = "") {
     setAuthMode("wait", "불러오는 중…");
-    const session = await api.auth.session();
-    if (!session) return setAuthMode("login", note);
-    server.user = session.user;
-    try { server.me = await api.myContext(); }
-    catch (e) {
+    let session = null;
+    try {
+      session = await api.auth.session();
+      if (!session) return setAuthMode("login", note);
+      server.user = session.user;
+      server.me = await api.myContext();
+    } catch (e) {
       if (e.code === "unauthorized" || e.code === "not_authenticated") { await api.auth.signOut(); return setAuthMode("login", Cloud.describeError(e)); }
-      return setAuthMode("login", Cloud.describeError(e));
+      // 인터넷이 끊긴 채로 열었다: 이 브라우저에서 마지막으로 쓰던 유통사의 임시 저장으로 연다(연결되면 서버로 올라간다)
+      const last = e.network ? lastContext() : null;
+      if (!last || (session && session.user.id !== last.user_id)) return setAuthMode("retry", Cloud.describeError(e));
+      server.me = last;
+      server.user = session ? session.user : { id: last.user_id, email: last.email };
     }
     if (!server.me.org) return showOrg(note);
     await openOrg();
-    if (note) $("#progress").textContent = note;
+    if (note && server.inApp) $("#progress").textContent = note;
   }
 
-  /** 유통사에 소속된 상태로 작업 화면을 연다. */
+  /** 유통사에 소속된 상태로 작업 화면을 연다: 서버(또는 임시 저장)의 작업공간을 불러오고 동기화를 시작한다. */
   async function openOrg() {
+    const me = server.me;
+    if (server.sync) server.sync.stop();
+    const sync = Cloud.createSync({
+      api, Store: app.Store, orgId: me.org.id, userId: me.user_id, clientId, storage: safeStorage,
+      onStatus: renderStatus,
+      onRemote: (ws, info) => { renderConflict(); renderLock(); return app.applyRemote(ws, info); },
+      onEditor: () => renderLock(),
+      onGone: (e) => gone(e),
+    });
+    let r;
+    try { r = await sync.start(); }
+    catch (e) { sync.stop(); return setAuthMode("retry", e.network ? "서버에 연결하지 못했습니다. 이 브라우저에 임시 저장된 데이터도 없어 열 수 없습니다. 인터넷 연결을 확인해 주세요." : Cloud.describeError(e)); }
+    server.sync = sync;
     server.inApp = true;
+    rememberContext(me);
     $("#legal-links").hidden = false;
-    await app.openLocal();
+    renderStatus(sync.status());
+    renderConflict();
+    renderLock();                                  // 다른 창이 편집 중이면 읽기 전용으로 연다
+    if (!r.ws.settings.onboarded) { state.ws = null; app.renderChrome(); showView("onboard"); }
+    else await app.openWorkspace(r.ws);
   }
 
   /** 작업 화면을 닫는다(로그아웃·탈퇴·내보내짐). */
   function leaveApp() {
     server.inApp = false;
     server.me = null;
+    if (server.sync) { server.sync.stop(); server.sync = null; }
+    $("#sync-status").hidden = true;
+    $("#conflict-banner").hidden = true;
+    $("#lock-banner").hidden = true;
+    app.setReadOnly(false);
     app.closeWorkspace();
   }
 
+  /** 서버가 "더는 이 유통사 사람이 아니다 / 로그인이 끝났다"고 알려 왔을 때. */
+  async function gone(e) {
+    if (!server.inApp) return;
+    if (e.code === "no_org") {
+      leaveApp(); forgetContext();
+      try { server.me = await api.myContext(); } catch { server.me = { org: null }; }
+      return showOrg("유통사에서 내보내졌거나 유통사가 삭제되어 더 이상 볼 수 없습니다.");
+    }
+    leaveApp();
+    await api.auth.signOut();
+    setAuthMode("login", Cloud.describeError(e));
+  }
+
+  let logoutArmed = false;
   async function logout(msg = "") {
-    await app.flushSave();
+    const sync = server.sync;
+    if (sync) {
+      await app.flushSave();
+      if (sync.hasPending() && !logoutArmed) {
+        // 아직 서버에 못 올린 변경이 있다(오프라인 등). 한 번 더 누르면 이 브라우저에 남겨 둔 채 로그아웃한다.
+        logoutArmed = true; setTimeout(() => { logoutArmed = false; }, 8000);
+        return showError("아직 서버에 올리지 못한 변경이 있습니다. 연결된 뒤 다시 로그아웃하세요. 지금 나가려면 한 번 더 누르세요(올리지 못한 변경은 이 브라우저에 남아 다음 로그인 때 올라갑니다).");
+      }
+      if (!sync.hasPending()) { await sync.release(); sync.forget(); forgetContext(); }   // 공용 PC 에 유통사 데이터를 남기지 않는다
+    }
+    logoutArmed = false;
     await api.auth.signOut();
     leaveApp();
     server.user = null;
     setAuthMode("login", msg);
+  }
+
+  // ------------------------------------------------------------ 저장 상태 한 줄 · 충돌 알림
+  const hhmm = (t) => new Date(t).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" });
+  function renderStatus(s) {
+    const el = $("#sync-status");
+    if (!server.inApp && !server.sync) { el.hidden = true; return; }
+    const text = {
+      saved: `저장됨${s.savedAt ? ` ${hhmm(s.savedAt)}` : ""}`,
+      saving: "저장 중…",
+      offline: `오프라인 — ${s.pending ? "연결되면 올립니다" : "연결을 기다리는 중"}`,
+      conflict: "충돌 — 최신본을 다시 불러왔습니다",
+      error: `저장 실패 — ${Cloud.describeError(s.error)}`,
+    }[s.state] || "";
+    el.hidden = false;
+    el.dataset.state = s.state;
+    el.textContent = text + (s.cacheOk ? "" : " · 이 브라우저에 임시 저장 불가");
+    el.title = s.state === "offline" ? "인터넷이 끊겼습니다. 작업은 이 브라우저에 임시 저장되고, 다시 연결되면 서버로 올라갑니다." : "";
+    const st = $("#storage-status");
+    if (st) st.textContent = `서버 저장 상태: ${text}.`;
+  }
+  /** 누가 편집 중인지: 다른 창이 오늘 작업을 편집 중이면 이름을 띄우고 주문 처리 화면을 읽기 전용으로 한다. */
+  function renderLock() {
+    const sync = server.sync;
+    const readOnly = !!sync && !sync.isEditor;
+    app.setReadOnly(readOnly);
+    $("#lock-banner").hidden = !readOnly;
+    if (!readOnly) return;
+    const ed = sync.editor;
+    const who = !ed ? "다른 창에서" : ed.user_id === server.me?.user_id ? "내가 다른 창(또는 다른 PC)에서" : `${ed.name || "다른 담당자"}님이`;
+    $("#lock-text").textContent = `${who} 오늘 작업을 편집 중입니다. 이 화면의 주문 처리는 읽기 전용이고 바뀌는 내용이 자동으로 보입니다. (품목 사전·거래처·설정은 고칠 수 있습니다.)`;
+  }
+  function renderConflict() {
+    const c = server.sync?.getConflict();
+    $("#conflict-banner").hidden = !c;
+    if (!c) return;
+    const what = c.rejected.map((p) => (p === "workspace" ? "품목 사전·거래처·설정" : "오늘 작업")).join(", ");
+    const by = server.sync.status().conflict?.by;
+    $("#conflict-text").textContent = `${by ? `${by}님이` : "다른 곳에서"} 먼저 저장해서 최신본을 다시 불러왔습니다. 저장되지 않은 내 변경분(${what})은 지워지지 않고 이 브라우저에 보관되어 있습니다.`;
   }
 
   // ------------------------------------------------------------ 설정 → 계정 · 직원
@@ -236,18 +343,33 @@ export async function initServer(app) {
     $("#invite-create").addEventListener("click", async () => {
       try { await api.createInvite(); await renderAccount(); } catch (e) { acctError(e); }
     });
+    const leave = async () => { await app.flushSave(); await server.sync?.release(); server.sync?.stop(); await api.leaveOrg(); server.sync?.forget(); forgetContext(); };
     armed($("#org-leave"), "정말 나가기 — 한 번 더", async () => {
-      try { await app.flushSave(); await api.leaveOrg(); leaveApp(); server.me = await api.myContext(); showOrg("유통사에서 나왔습니다."); } catch (e) { acctError(e); }
+      try { await leave(); leaveApp(); server.me = await api.myContext(); showOrg("유통사에서 나왔습니다."); } catch (e) { acctError(e); }
     });
     armed($("#acct-delete"), "정말 삭제 — 한 번 더", async () => {
-      try { await app.flushSave(); await api.leaveOrg(); await api.deleteAccount(); await logout("계정을 삭제했습니다."); } catch (e) { acctError(e); }
+      try { await leave(); await api.deleteAccount(); await logout("계정을 삭제했습니다."); } catch (e) { acctError(e); }
     });
+    $("#conflict-download").addEventListener("click", () => {
+      const c = server.sync?.getConflict();
+      if (c) app.saveFile(new Blob([app.Store.exportJson(c.ws)], { type: "application/json" }), `오더노트_내변경분_${app.Store.today()}.json`);
+    });
+    armed($("#conflict-dismiss"), "닫으면 보관분을 지웁니다 — 한 번 더", async () => { server.sync?.clearConflict(); renderConflict(); });
+    $("#lock-take").addEventListener("click", async (e) => {
+      e.target.disabled = true;
+      try { await server.sync?.takeOver(); renderLock(); if (server.sync && !server.sync.isEditor) showError("넘겨받지 못했습니다. 연결을 확인하고 다시 눌러 주세요."); }
+      finally { e.target.disabled = false; }
+    });
+    // 다시 연결됐거나 화면으로 돌아왔을 때 바로 서버와 맞춘다
+    window.addEventListener("online", () => server.sync?.poll());
+    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") server.sync?.poll(); });
     armed($("#org-delete"), "되돌릴 수 없습니다 — 한 번 더", async () => {
       const typed = $("#org-delete-confirm").value.trim();
       if (typed !== server.me.org.name) return acctError(`확인을 위해 유통사 이름(${server.me.org.name})을 그대로 적어 주세요.`);
       try {
+        server.sync?.stop();
         await api.deleteOrg(typed);
-        app.forgetServerData();
+        server.sync?.forget(); forgetContext();
         await api.deleteAccount();
         $("#org-delete-confirm").value = "";
         await logout("유통사 데이터와 계정을 모두 삭제했습니다. 이용해 주셔서 감사합니다.");
@@ -259,16 +381,21 @@ export async function initServer(app) {
     });
   }
 
-  Object.assign(server, { renderAccount, logout, enter });
+  Object.assign(server, {
+    renderAccount, logout, enter,
+    /** 화면의 현재 작업공간을 저장한다(임시 저장 + 서버). app.js 의 doSave 가 부른다. */
+    save() { if (server.sync && state.ws) server.sync.save(state.ws); },
+    async flush() { if (server.sync && state.ws) { server.sync.save(state.ws); await server.sync.flush(); } },
+  });
   bind();
 
   // ------------------------------------------------------------ 시작
   setAuthMode("wait", "연결 중…");
-  let session = null;
+  let session = null, offline = false;
   try { session = await api.auth.session(); }
-  catch (e) { setAuthMode("login", Cloud.describeError(e)); return server; }
+  catch (e) { offline = !!e.network; }
   if (recovering && session) { server.user = session.user; setAuthMode("newpw", "새 비밀번호를 정해 주세요."); }
-  else if (session) await enter();
+  else if (session || offline) await enter();          // 끊긴 채로 열었으면 enter 가 임시 저장으로 연다
   else setAuthMode(pendingInvite() ? "signup" : "login");
   return server;
 }
