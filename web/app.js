@@ -148,7 +148,7 @@ class FallbackExtractor {
 function availableEngines() {
   const list = [{ id: "rule", label: "기본" }];
   if (IN_CLAUDE) { if (state.claudeSample) list.push({ id: "claude", label: "AI (claude.ai 계정)" }); }
-  else list.push({ id: "llm", label: "AI 해석 (키 필요)" });
+  else list.push({ id: "llm", label: SERVER ? "AI 해석" : "AI 해석 (키 필요)" });   // 서버 모드: 키는 서버에만 있고 사용자는 넣지 않는다
   return list;
 }
 
@@ -165,8 +165,10 @@ class CachedOnlyExtractor {
 
 function aiEngineName() {
   const s = state.ws.settings;
+  if (SERVER) return SERVER_AI_NAME;
   return effectiveEngine() === "claude" ? "AI (claude.ai 계정)" : `AI (${s.model || "claude-opus-5-5"})`;
 }
+const SERVER_AI_NAME = "AI";   // 서버 모드의 AI 엔진 이름(모델은 서버 환경변수 ORDERNOTE_MODEL 이 정한다)
 
 async function makeExtractor(catalog, history) {
   const s = state.ws.settings;
@@ -174,6 +176,12 @@ async function makeExtractor(catalog, history) {
   const rule = new ON.RuleExtractor(catalog, history);
   if (state.readOnly) return eng === "rule" ? rule : new FallbackExtractor(new CachedOnlyExtractor(aiEngineName()), rule);
   if (eng === "claude") return new FallbackExtractor(new SampleExtractor(catalog, history, state.claudeSample), rule);
+  if (eng === "llm" && SERVER) {
+    // 서버 쪽 AI: 브라우저는 주문 원문·거래처·날짜만 보내고, 프롬프트는 서버가 그 유통사의 품목 사전으로 만든다.
+    // 그래서 방금 고친 품목 사전·직전 주문이 서버에 먼저 올라가 있어야 한다.
+    await flushSave();
+    return new FallbackExtractor(window.OrderNoteCloud.createServerExtractor(state.server.api, ON, { name: SERVER_AI_NAME }), rule);
+  }
   if (eng === "llm") {
     if (!s.apiKey) throw new Error("설정에서 Anthropic API 키를 넣거나 주문 읽는 방법을 '기본'으로 바꾸세요.");
     const ex = new LLMExtractor(catalog, history, s.apiKey, s.model || "claude-opus-5-5");
@@ -373,7 +381,7 @@ function renderSenders(stats, roles) {
 function renderEngineLine() {
   if (!state.ws) return;
   const eng = effectiveEngine();
-  const names = { rule: "기본", llm: "AI (API 키)", claude: "AI (claude.ai 계정)" };
+  const names = { rule: "기본", llm: SERVER ? "AI" : "AI (API 키)", claude: "AI (claude.ai 계정)" };
   const hint = $("#engine-hint");
   if (state.ws.settings.engine !== eng) hint.textContent = `읽는 방법: 기본 (설정한 AI 방식을 이 화면에서는 쓸 수 없음)`;
   else if (eng === "rule") hint.textContent = "붙여넣으면 바로 읽어요. 못 알아들은 줄은 아래 '확인할 줄'에 모아 둡니다. AI 해석은 설정에서 켭니다.";
@@ -409,7 +417,9 @@ async function process() {
     render(res);
     const failed = res.resolved.filter((r) => r.사유.startsWith("구조화 실패"));
     if (state.readOnly) { $("#progress").textContent = extractor.fallbacks ? `편집 중인 사람이 아직 AI로 읽지 않은 ${extractor.fallbacks}건은 기본 방식으로 보여 줍니다` : ""; return; }
-    $("#progress").textContent = `다 읽었어요` + (extractor.fallbacks ? ` · AI가 못 읽은 ${extractor.fallbacks}건은 기본 방식으로` : "");
+    const used = extractor.ai?.usage;      // 서버 쪽 AI: 오늘 유통사가 쓴 호출 수
+    $("#progress").textContent = `다 읽었어요` + (extractor.fallbacks ? ` · AI가 못 읽은 ${extractor.fallbacks}건은 기본 방식으로` : "")
+      + (used && used.limit ? ` · 오늘 AI 호출 ${used.used}/${used.limit}건` : "");
     if (extractor.stopped) showError(`${extractor.stopped} 남은 주문은 기본 방식으로 읽었습니다.`);
     else if (failed.length) showError(`${failed.length}건은 읽지 못해 확인할 줄로 보냈습니다. 첫 오류: ${failed[0].line.메모}`);
     else if (res.orphaned) showError(`전에 고른 ${res.orphaned}건이 지금 주문과 맞지 않아 적용하지 않았습니다(메시지·이름을 고치면 생길 수 있어요). 확인할 줄에서 다시 골라 주세요.`);
@@ -1165,8 +1175,10 @@ function renderSettings() {
   $("#engine-llm-btn").hidden = !avail.includes("llm");
   $("#engine-claude-btn").hidden = !avail.includes("claude");
   $$("#engine-choice button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.engine === s.engine)));
-  $("#llm-opts").hidden = s.engine !== "llm" || !avail.includes("llm");
+  $("#llm-opts").hidden = SERVER || s.engine !== "llm" || !avail.includes("llm");   // 서버 모드: API 키 입력란은 없다
   if (SERVER) {
+    $("#engine-llm-title").textContent = "AI 해석";
+    $("#engine-llm-desc").textContent = "키를 넣지 않아도 됩니다(서버에서 호출). 처음 보는 표현·사투리·\"어제 거 그대로\"에 강합니다. 주문 1건당 호출 1회이고 유통사마다 하루 호출 상한이 있습니다. 실패하거나 상한을 넘은 주문은 자동으로 기본 방식으로 처리합니다. 주문 메시지 원문이 AI 처리를 위해 Anthropic API로 전송됩니다.";
     $("#s-reset").hidden = true;      // 서버 데이터 삭제는 '계정 · 직원 → 탈퇴'에서(대표만)
     $("#backup-hint").textContent = "데이터는 서버에 유통사 단위로 저장되고, 같은 유통사 사람끼리 함께 씁니다. 백업 파일은 따로 보관하거나 다른 곳으로 옮길 때 받으세요.";
   }

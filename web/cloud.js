@@ -47,6 +47,9 @@
     daily_limit: "오늘 AI 호출 상한을 다 썼습니다.",
     invalid_input: "주문 내용을 서버가 받아들이지 않았습니다.",
     upstream_error: "AI 응답을 받지 못했습니다.",
+    upstream_busy: "AI 서버가 바쁩니다.",
+    invalid_output: "AI 응답이 형식에 맞지 않았습니다.",
+    server_error: "서버에서 처리하지 못했습니다.",
     refused: "AI가 이 주문의 해석을 거절했습니다.",
     not_configured: "서버에 AI 설정이 아직 되어 있지 않습니다.",
   };
@@ -117,7 +120,55 @@
       saveSession: (expected, data, client) => rpc("save_session", { p_expected: expected, p_data: data, p_client: client }),
       touchState: (client, claim, force) => rpc("touch_state", { p_client: client, p_claim: !!claim, p_force: !!force }),
       releaseSession: (client) => rpc("release_session", { p_client: client }),
+      /** AI 해석(서버 함수 extract). 주문 원문·거래처·날짜만 보낸다 — 프롬프트는 서버가 만든다. 키는 서버에만 있다. */
+      async extract(payload) {
+        let res;
+        try { res = await sb.functions.invoke("extract", { body: payload }); }
+        catch (e) { throw new CloudError("network", String((e && e.message) || e), { network: true }); }
+        if (!res.error) return res.data;
+        const ctx = res.error.context;                       // 서버가 2xx 가 아닌 응답을 준 경우: Response
+        if (ctx && typeof ctx.status === "number") {
+          let body = null;
+          try { body = await ctx.json(); } catch { body = null; }
+          const code = body && typeof body.error === "string" && /^[a-z_]+$/.test(body.error) ? body.error : ctx.status === 401 ? "unauthorized" : "upstream_error";
+          throw new CloudError(code, code, { status: ctx.status, used: body && body.used, limit: body && body.limit });
+        }
+        throw new CloudError("network", String(res.error.message || ""), { network: true });
+      },
     };
+  }
+
+  /** 서버 쪽 AI 로 주문을 읽는 추출기(app.js 의 FallbackExtractor 안에 넣어 쓴다).
+   *  하루 상한 초과·설정 없음·권한 없음이면 멈춤 표시(stopped)를 하고, 그 뒤 주문은 서버를 부르지 않고 바로 실패시켜
+   *  FallbackExtractor 가 기본(규칙) 방식으로 처리하게 한다 — 밤에 멈추지 않는다. */
+  function createServerExtractor(api, ON, { name = "AI", concurrency = 4 } = {}) {
+    const STOP = {
+      daily_limit: (e) => `오늘 AI 호출 상한${e.limit ? `(${e.limit}건)` : ""}을 다 썼습니다.`,
+      not_configured: () => "서버에 AI 설정(API 키)이 아직 되어 있지 않습니다.",
+      unauthorized: () => "로그인이 만료되어 AI 해석을 멈췄습니다. 다시 로그인해 주세요.",
+      no_org: () => "유통사 소속이 확인되지 않아 AI 해석을 멈췄습니다.",
+    };
+    // 여러 건을 동시에 부르면 응답이 순서대로 오지 않는다: 오늘 사용량은 가장 큰 값을 남긴다
+    const noteUsage = (u) => { if (u && Number.isFinite(u.used) && (!ex.usage || u.used >= ex.usage.used)) ex.usage = { used: u.used, limit: u.limit }; };
+    const ex = {
+      name, concurrency, stopped: "", usage: null,
+      async extract(order) {
+        if (ex.stopped) throw Object.assign(new Error(ex.stopped), { retry: false });
+        let data;
+        try {
+          data = await api.extract({ 거래처: order.거래처, 수신시각: order.수신시각.text, 본문: order.본문, ...(order.납품일기본 ? { 납품일기본: order.납품일기본 } : {}) });
+        } catch (e) {
+          if (e && Object.prototype.hasOwnProperty.call(STOP, e.code)) ex.stopped = STOP[e.code](e);
+          if (e && e.code === "daily_limit") noteUsage({ used: e.used, limit: e.limit });
+          // 연결 문제·일시적인 업스트림 오류만 한 번 더 해 본다. 입력 거절·상한 초과는 다시 해도 같다.
+          const retry = !ex.stopped && !!e && (e.network || e.code === "upstream_error" || e.code === "upstream_busy");
+          throw Object.assign(new Error(describeError(e)), { retry });
+        }
+        noteUsage(data && data.usage);
+        return ON.validateExtracted({ lines: data && data.lines });     // 서버가 검증했어도 화면에 넣기 전에 한 번 더
+      },
+    };
+    return ex;
   }
 
   // ============================================================ 동기화
@@ -342,7 +393,7 @@
     };
   }
 
-  const api = { CloudError, createApi, createSync, describeError, MESSAGES, CACHE_PREFIX };
+  const api = { CloudError, createApi, createSync, createServerExtractor, describeError, MESSAGES, CACHE_PREFIX };
   root.OrderNoteCloud = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);

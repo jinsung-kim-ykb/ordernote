@@ -9,6 +9,7 @@ dist/
 .env.*
 !.env.example
 supabase/functions/.env
+supabase/functions/**/deno.lock
 supabase/.temp/
 supabase/.branches/
 node_modules/
