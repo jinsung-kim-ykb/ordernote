@@ -1520,7 +1520,7 @@ function closeWorkspace() {
 // web/account.js(서버 모드 화면)에 넘겨 주는 것들
 const serverHooks = {
   $, $$, esc, state, CONFIG, Store, ON, showView, showError, renderChrome,
-  openLocal, openWorkspace, closeWorkspace, flushSave,
+  openLocal, openWorkspace, closeWorkspace, flushSave, startWorkspace,
   applyRemote, saveFile, setReadOnly,
 };
 

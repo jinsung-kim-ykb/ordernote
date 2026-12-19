@@ -370,6 +370,102 @@ test("AI 해석: 키 없이 동작하고, 브라우저에는 키도 프롬프트
   assert.equal(sb.anthropic.calls.length, 2);
 });
 
+// ---------------------------------------------------------------- 기존 데이터 올리기 · 약관 · 탈퇴
+test("이 브라우저에 쓰던 예전 작업공간을 서버로 올린다 (한 번만 묻는다)", async () => {
+  // 서버 없이 쓰던 브라우저: localStorage 에 예전 작업공간이 있다
+  const legacy = JSON.stringify({ version: 1, createdAt: "2026-11-01T00:00:00.000Z",
+    settings: { 유통사명: "한빛식자재", onboarded: true, engine: "llm", apiKey: "sk-ant-legacy-key-000000", rememberKey: true },
+    items: [{ 품목코드: "H001", 품목명: "한빛대파", 규격: "1단", 단위: "단", 별칭: ["파"] }, { 품목코드: "H002", 품목명: "한빛양파", 규격: "1망", 단위: "망" }],
+    clients: { 예전식당: { 직전주문: { H001: 3 }, 직전주문일: "2026-11-30", 주문횟수: 4 } },
+    days: [{ 납품일: "2026-11-30", 주문: 5, 라인: 12, 자동: 10, 확인: 2 }], session: { ordersText: "" } });
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: "ko-KR" });
+  await context.addInitScript((v) => { if (!localStorage.getItem("ordernote.workspace.v1")) localStorage.setItem("ordernote.workspace.v1", v); }, legacy);
+  const page = await context.newPage();
+  page.errors = []; page.on("pageerror", (e) => page.errors.push(e.message));
+  await page.goto(sb.url);
+  await signUp(page, { name: "한대표", email: "owner@hanbit.test" });
+  await visible(page, "#view-org");
+  await page.fill("#org-name", "한빛식자재");
+  await page.click("#org-create");
+  // 서버 작업공간이 비어 있고 이 브라우저에 예전 데이터가 있다 → 올릴지 묻는다
+  await visible(page, "#ob-upload-box");
+  assert.match(await page.textContent("#ob-upload-info"), /한빛식자재 · 품목 2개 · 거래처 1곳 · 확정한 날 1일/);
+  assert.equal(await page.isVisible("#ob-name-wrap"), false);
+  await page.click("#ob-upload");
+  await visible(page, "#view-inbox");
+  await page.waitForFunction(() => /서버로 올렸습니다/.test(document.querySelector("#progress").textContent));
+  assert.equal(await page.textContent("#nav-items"), "2");
+  assert.equal(await page.textContent("#nav-clients"), "1");
+  const row = (expr) => sb.db.admin(`select ${expr} from public.workspaces w join public.orgs o on o.id = w.org_id where o.name = '한빛식자재'`);
+  assert.equal(row("w.data->'items'->0->>'품목명'"), "한빛대파");
+  assert.equal(row("w.data->'clients'->'예전식당'->>'주문횟수'"), "4");
+  assert.equal(row("jsonb_array_length(w.data->'days')"), "1");
+  assert.equal(row("w.data->'settings'->>'apiKey'"), "", "예전에 넣어 둔 API 키는 서버로 올라가지 않는다");
+  assert.ok(!row("w.data::text").includes("sk-ant-legacy"));
+  // 이 브라우저의 원래 데이터는 지워지지 않는다. 다시 열어도 또 묻지 않는다
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("ordernote.workspace.v1")).items.length), 2);
+  await page.reload();
+  await visible(page, "#view-inbox");
+  assert.equal(await page.isVisible("#ob-upload-box"), false);
+  // 약관·개인정보처리방침 초안 페이지가 열리고 맨 위에 초안 표시가 있다
+  for (const f of ["terms", "privacy"]) {
+    const doc = await context.newPage();
+    await doc.goto(`${sb.url}/web/legal/${f}.html`);
+    assert.match(await doc.textContent(".banner"), /초안 — 법률 검토 전/);
+    await doc.close();
+  }
+  assert.equal(await page.isVisible("#legal-links"), true);
+  assert.deepEqual(page.errors, []);
+  await context.close();
+  // "올리지 않고 새로 시작"을 고르면 다시 묻지 않는다
+  const c2 = await browser.newContext({ locale: "ko-KR" });
+  await c2.addInitScript((v) => { if (!localStorage.getItem("ordernote.workspace.v1")) localStorage.setItem("ordernote.workspace.v1", v); }, legacy);
+  const p2 = await c2.newPage();
+  await p2.goto(sb.url);
+  await signUp(p2, { name: "두대표", email: "owner@second.test" });
+  await visible(p2, "#view-org");
+  await p2.fill("#org-name", "둘째유통");
+  await p2.click("#org-create");
+  await visible(p2, "#ob-upload-box");
+  await p2.click("#ob-upload-skip");
+  assert.equal(await p2.isVisible("#ob-upload-box"), false);
+  await p2.reload();
+  await visible(p2, "#view-onboard");
+  assert.equal(await p2.isVisible("#ob-upload-box"), false);
+  await c2.close();
+});
+
+test("대표가 직원을 내보내면 그 직원은 더 볼 수 없다 · 대표는 유통사 데이터를 전부 지우고 탈퇴할 수 있다", async () => {
+  // 직원 내보내기
+  await pc1.click('#nav button[data-view="settings"]');
+  await pc1.waitForSelector("#team-list [data-remove]");
+  await pc1.click("#team-list [data-remove]"); await pc1.click("#team-list [data-remove]");     // 두 번 눌러야 실행
+  await pc1.waitForFunction(() => document.querySelectorAll("#team-list tbody tr").length === 1);
+  await poke(pc2);
+  await visible(pc2, "#view-org");
+  assert.match(await pc2.textContent("#error"), /내보내졌거나 유통사가 삭제되어/);
+  assert.equal(await pc2.isVisible("#nav"), false);
+  assert.equal(await pc2.inputValue("#orders"), "", "화면에 유통사 데이터가 남지 않는다");
+  // 유통사 삭제: 이름을 정확히 적어야 한다
+  const orgId = sb.db.admin("select id from public.orgs where name = '새벽들유통'");
+  await pc1.fill("#org-delete-confirm", "다른이름");
+  await pc1.click("#org-delete"); await pc1.click("#org-delete");
+  await pc1.waitForFunction(() => /유통사 이름\(새벽들유통\)을 그대로/.test(document.querySelector("#acct-error").textContent));
+  assert.equal(sb.db.admin("select count(*) from public.orgs where name = '새벽들유통'"), "1");
+  await pc1.fill("#org-delete-confirm", "새벽들유통");
+  await pc1.click("#org-delete"); await pc1.click("#org-delete");
+  await visible(pc1, "#view-auth");
+  assert.match(await pc1.textContent("#auth-msg"), /유통사 데이터와 계정을 모두 삭제했습니다/);
+  for (const t of ["members", "invites", "workspaces", "sessions", "ai_calls"]) assert.equal(sb.db.admin(`select count(*) from public.${t} where org_id = '${orgId}'`), "0", `${t} 에 행이 남음`);
+  assert.equal(sb.db.admin("select count(*) from public.orgs where name = '새벽들유통'"), "0");
+  assert.equal(sb.db.admin("select count(*) from auth.users where email = 'owner@saebyeok.test'"), "0", "대표 계정도 삭제");
+  assert.equal(sb.db.admin("select count(*) from public.orgs where name = '한빛식자재'"), "1", "다른 유통사는 그대로");
+  assert.deepEqual(await pc1.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith("ordernote.cloud."))), [], "이 브라우저의 임시 저장도 지운다");
+  // 삭제된 계정으로는 다시 로그인할 수 없다
+  await logIn(pc1, "owner@saebyeok.test");
+  await pc1.waitForFunction(() => /맞지 않습니다/.test(document.querySelector("#auth-msg").textContent));
+});
+
 test("콘솔 오류 없음", () => {
   assert.deepEqual([...pc1.errors, ...pc2.errors], []);
 });

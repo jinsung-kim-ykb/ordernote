@@ -188,8 +188,47 @@ export async function initServer(app) {
     renderStatus(sync.status());
     renderConflict();
     renderLock();                                  // 다른 창이 편집 중이면 읽기 전용으로 연다
-    if (!r.ws.settings.onboarded) { state.ws = null; app.renderChrome(); showView("onboard"); }
+    if (!r.ws.settings.onboarded) showOnboard();
     else await app.openWorkspace(r.ws);
+  }
+
+  // ------------------------------------------------------------ 시작 화면(서버 작업공간이 비어 있을 때) · 기존 데이터 올리기
+  const ASKED_KEY = `${app.Store.KEY}.uploadAsked`;
+  /** 이 브라우저에 서버 없이 쓰던 작업공간이 있으면 돌려준다(샘플·데모 데이터는 제외). */
+  function legacyWorkspace() {
+    try {
+      if (localStorage.getItem(`${app.Store.KEY}.demo`)) return null;          // ?demo= 로 채운 시연용 데이터
+      const ws = app.Store.load();
+      return ws && ws.settings.onboarded && !ws.settings.sample && (ws.items.length || Object.keys(ws.clients).length) ? ws : null;
+    } catch { return null; }
+  }
+  function showOnboard() {
+    state.ws = null;
+    app.renderChrome();
+    showView("onboard");
+    $("#ob-name-wrap").hidden = true;              // 유통사 이름은 이미 정했다
+    $("#ob-hint").textContent = "거래처 정보는 유통사의 것입니다. 다른 유통사나 매칭 서비스에 쓰지 않습니다. 여기서 만든 데이터는 서버에 유통사 단위로 저장되고, 같은 유통사 사람끼리 함께 씁니다.";
+    // 서버 작업공간이 비어 있고 이 브라우저에 예전 데이터가 있으면 한 번 묻는다
+    const old = legacyWorkspace();
+    let asked = "";
+    try { asked = localStorage.getItem(ASKED_KEY) || ""; } catch { /* ignore */ }
+    const offer = !!old && asked !== server.me.org.id;
+    $("#ob-upload-box").hidden = !offer;
+    if (offer) $("#ob-upload-info").textContent = `${old.settings.유통사명 ? `${old.settings.유통사명} · ` : ""}품목 ${old.items.length}개 · 거래처 ${Object.keys(old.clients).length}곳 · 확정한 날 ${old.days.length}일`;
+  }
+  const markAsked = () => { try { localStorage.setItem(ASKED_KEY, server.me.org.id); } catch { /* ignore */ } };
+  async function uploadLegacy() {
+    const ws = legacyWorkspace();
+    if (!ws) { $("#ob-upload-box").hidden = true; return; }
+    ws.settings.apiKey = ""; ws.settings.rememberKey = false;      // 키는 서버로 올리지 않는다(서버 모드에서는 쓰지도 않는다)
+    markAsked();
+    $("#ob-upload-box").hidden = true;
+    app.startWorkspace(ws);                        // 화면에 올리고 저장 → 서버로 올라간다. 이 브라우저의 원래 데이터는 그대로 둔다
+    await app.flushSave();
+    const ok = server.sync && !server.sync.hasPending();
+    $("#progress").textContent = ok
+      ? `이 브라우저의 데이터를 서버로 올렸습니다 (품목 ${ws.items.length}개 · 거래처 ${Object.keys(ws.clients).length}곳 · 확정한 날 ${ws.days.length}일). 이제 같은 유통사 사람들이 함께 씁니다.`
+      : "이 브라우저의 데이터를 불러왔습니다. 서버에 연결되면 올라갑니다(화면 위의 저장 상태를 확인하세요).";
   }
 
   /** 작업 화면을 닫는다(로그아웃·탈퇴·내보내짐). */
@@ -355,6 +394,8 @@ export async function initServer(app) {
       if (c) app.saveFile(new Blob([app.Store.exportJson(c.ws)], { type: "application/json" }), `오더노트_내변경분_${app.Store.today()}.json`);
     });
     armed($("#conflict-dismiss"), "닫으면 보관분을 지웁니다 — 한 번 더", async () => { server.sync?.clearConflict(); renderConflict(); });
+    $("#ob-upload").addEventListener("click", async (e) => { e.target.disabled = true; try { await uploadLegacy(); } finally { e.target.disabled = false; } });
+    $("#ob-upload-skip").addEventListener("click", () => { markAsked(); $("#ob-upload-box").hidden = true; });
     $("#lock-take").addEventListener("click", async (e) => {
       e.target.disabled = true;
       try { await server.sync?.takeOver(); renderLock(); if (server.sync && !server.sync.isEditor) showError("넘겨받지 못했습니다. 연결을 확인하고 다시 눌러 주세요."); }
