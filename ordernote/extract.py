@@ -7,18 +7,33 @@ from __future__ import annotations
 
 import os
 import re
-from datetime import timedelta
+from datetime import datetime, timedelta
+from typing import Optional
 
 from .match import Catalog, canonical_unit, strip_particle
 from .models import ExtractedOrder, OrderLine, OrderMessage
 
 HISTORY_MEMO = "직전 주문 참조"
 HISTORY_CUES = re.compile(r"어제\s*(거|꺼|것)|평소|그대로|지난번|똑같이|늘\s*하던")
+MAX_DATE_GAP_DAYS = 60
 
 
 def delivery_date(order: OrderMessage) -> str:
     days = 2 if "모레" in order.본문 else 1
     return (order.수신시각.date() + timedelta(days=days)).isoformat()
+
+
+def valid_date(s: Optional[str], order: OrderMessage) -> Optional[str]:
+    """납품일 검증(web/core.js 의 validDate 와 같은 규칙). YYYY-MM-DD 형식의 실제 날짜이고
+    그 주문의 수신일에서 두 달 안이어야 한다. 아니면 None.
+    기준은 '지금'이 아니라 수신일이다 — 지난 주문을 나중에 다시 돌려도 결과가 같아야 한다."""
+    if not s or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
+        return None
+    try:
+        d = datetime.strptime(s, "%Y-%m-%d").date()
+    except ValueError:
+        return None
+    return s if abs((d - order.수신시각.date()).days) <= MAX_DATE_GAP_DAYS else None
 
 
 def history_lines(order: OrderMessage, history: dict, catalog: Catalog) -> list[OrderLine]:
@@ -87,7 +102,10 @@ class LLMExtractor:
         if resp.stop_reason == "refusal" or resp.parsed_output is None:
             raise ValueError(f"LLM 응답 없음(stop_reason={resp.stop_reason})")
         # 파싱 헬퍼가 이미 검증했지만, 스키마 제약(확신도 0~1 등)을 한 번 더 강제한다.
-        return ExtractedOrder.model_validate(resp.parsed_output.model_dump())
+        out = ExtractedOrder.model_validate(resp.parsed_output.model_dump())
+        for line in out.lines:
+            line.납품일 = valid_date(line.납품일, order)
+        return out
 
 
 # ---------------------------------------------------------------- 규칙 엔진

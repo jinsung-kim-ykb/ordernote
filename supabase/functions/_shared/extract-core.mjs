@@ -94,7 +94,7 @@ export async function handleExtract({ body, userId, db, callModel, env = {} }) {
     let parsed;
     try { parsed = JSON.parse(res.text); } catch { throw new HttpError(502, "invalid_output"); }
     let out;
-    try { out = ON.validateExtracted(parsed); } catch { throw new HttpError(502, "invalid_output"); }
+    try { out = ON.validateExtracted(parsed, order); } catch { throw new HttpError(502, "invalid_output"); }     // 납품일 범위는 그 주문의 날짜 기준(서버 시계가 아니라)
     await db.finishCall(begin.call_id, true, usage?.input_tokens ?? null, usage?.output_tokens ?? null, null);
     return { lines: out.lines, usage: { used: begin.used, limit: begin.limit } };
   } catch (e) {

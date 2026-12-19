@@ -165,7 +165,7 @@
           throw Object.assign(new Error(describeError(e)), { retry });
         }
         noteUsage(data && data.usage);
-        return ON.validateExtracted({ lines: data && data.lines });     // 서버가 검증했어도 화면에 넣기 전에 한 번 더
+        return ON.validateExtracted({ lines: data && data.lines }, order);     // 서버가 검증했어도 화면에 넣기 전에 한 번 더
       },
     };
     return ex;

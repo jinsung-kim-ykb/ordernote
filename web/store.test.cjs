@@ -2,16 +2,6 @@
 const fs = require("fs");
 const path = require("path");
 const assert = require("assert");
-
-// 시계를 샘플 데이터의 날짜(2026-10-18 저녁)에 고정한다. core.js 는 오늘에서 두 달 넘게 떨어진 납품일을 오류로 보므로,
-// 고정하지 않으면 달력이 지나가면서(2026-12 중순부터) 이 테스트가 깨진다.
-const RealDate = Date;
-const FIXED_NOW = new RealDate(2026, 9, 18, 21, 0, 0).getTime();
-global.Date = class extends RealDate {
-  constructor(...args) { if (args.length) super(...args); else super(FIXED_NOW); }
-  static now() { return FIXED_NOW; }
-};
-
 const ON = require("./core.js");
 const Store = require("./store.js");
 const Kakao = require("./kakao.js");
@@ -43,6 +33,9 @@ function memStorage() {
   assert.deepStrictEqual([ev.wrong.length, ev.missed.length, ev.pendingDiff.length], [0, 0, 0], JSON.stringify(ev));
   assert.strictEqual(run1.summary.pendingLines, 6);
   assert.strictEqual(Object.keys(ws.session.extracted).length, 20, "추출 결과 캐시");
+  // 샘플(2026-10-17 저녁 주문)은 언제 돌려도 다음 날 납품이다 — 납품일은 오늘 날짜가 아니라 주문의 날짜로 정해진다
+  assert.strictEqual(run1.mainDate, "2026-10-18");
+  assert.ok(run1.resolved.every((r) => r.line.납품일 === "2026-10-18"), "샘플 20건의 모든 줄이 수신일 다음 날");
 
   // --- 2. 담당자 확인: '고추 한봉' → 청양고추 1봉... 단위는 kg 마스터이므로 1kg 로 입력, 별칭 학습
   const gochu = run1.resolved.find((r) => r.line.품목명_원문 === "고추");
@@ -323,6 +316,35 @@ function memStorage() {
   // 엉뚱한 AI 출력은 확인필요로
   const v = ON.validateExtracted({ lines: [{ 품목명_원문: "대파\u0007", 수량: 1e308, 납품일: "9999-99-99", 확신도: 0.95 }] }).lines[0];
   assert.strictEqual(v.수량, null); assert.strictEqual(v.납품일, null); assert.strictEqual(v.품목명_원문, "대파"); assert.ok(v.확신도 <= 0.3);
+  // 납품일 범위(두 달)의 기준은 '지금'이 아니라 그 주문의 날짜다: 기본 납품일, 없으면 수신일
+  {
+    const old = ON.parseOrders("[가람식당] [2026-10-17 20:00]\n대파 2단\n---\n")[0];
+    const day = (d, order) => ON.validateExtracted({ lines: [{ 품목명_원문: "대파", 수량: 1, 납품일: d, 확신도: 0.9 }] }, order).lines[0].납품일;
+    assert.strictEqual(day("2026-10-19", old), "2026-10-19");
+    assert.strictEqual(day("2026-12-16", old), "2026-12-16", "수신일에서 60일까지");
+    assert.strictEqual(day("2026-12-17", old), null, "61일부터는 오류로 본다");
+    assert.strictEqual(day("2026-08-17", old), null, "앞쪽으로도 두 달");
+    assert.strictEqual(day("2027-10-18", old), null);
+    assert.strictEqual(day("2026-02-30", old), null, "없는 날짜");
+    const withBase = { ...old, 납품일기본: "2027-03-02" };
+    assert.strictEqual(day("2027-03-03", withBase), "2027-03-03", "기본 납품일이 있으면 그 날짜가 기준");
+    assert.strictEqual(day("2026-10-19", withBase), null);
+    assert.strictEqual(day("2026-10-19"), "2026-10-19", "주문을 안 넘기면 형식만 본다");
+    // '모레' 주문은 기본 납품일 +1일. 시계를 몇 년 뒤로 돌려도 같다
+    const realNow = Date.now;
+    try {
+      for (const fake of [realNow(), Date.UTC(2026, 9, 17, 12), Date.UTC(2031, 0, 1)]) {
+        Date.now = () => fake;
+        const run = async (text, base) => (await ON.runOrders({ orders: Kakao.toOrders(Kakao.parseMessages(text).messages, { deliveryDate: base }), catalog: new ON.Catalog(ws.items), history: {}, extractor: new ON.RuleExtractor(new ON.Catalog(ws.items), {}) }));
+        const two = "[가람식당] [2026-10-17 20:00]\n대파 2단\n---\n[달빛포차] [2026-10-17 20:05]\n모레 아침에 양파 1망 주세요\n---\n";
+        let res = await run(two);
+        assert.deepStrictEqual(res.resolved.map((x) => x.line.납품일), ["2026-10-18", "2026-10-19"], "모레 = 수신일 +2일");
+        res = await run(two, "2026-10-20");
+        assert.deepStrictEqual(res.resolved.map((x) => x.line.납품일), ["2026-10-20", "2026-10-21"], "모레 = 기본 납품일 +1일");
+        assert.strictEqual((await run("[가람식당] [2026-10-17 20:00]\n대파 2단\n양파 1망\n---\n[달빛포차] [2026-10-17 20:05]\n모레 아침에 양파 1망 주세요\n---\n", "2026-10-20")).mainDate, "2026-10-20", "대표 납품일은 줄 날짜에서 나온다");
+      }
+    } finally { Date.now = realNow; }
+  }
 
   // --- 9. 카톡 내보내기 샘플 = 기본 형식 샘플과 같은 20건
   {

@@ -324,19 +324,35 @@
     additionalProperties: false,
   };
 
-  function validDate(s) {
+  const MAX_DATE_GAP_DAYS = 60;
+
+  /** 납품일 범위 검사의 기준일(UTC 자정, ms): 그 주문의 기본 납품일, 없으면 수신일. 알 수 없으면 null.
+   *  '지금'은 기준이 아니다 — 지난 주문(샘플·예전 기록)을 나중에 다시 읽어도 결과가 같아야 한다. */
+  function dateRef(order) {
+    if (!order) return null;
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(typeof order.납품일기본 === "string" ? order.납품일기본 : "");
+    const t = order.수신시각;
+    const ref = m ? Date.UTC(+m[1], +m[2] - 1, +m[3]) : t ? Date.UTC(t.y, t.mo - 1, t.d) : NaN;
+    return Number.isFinite(ref) ? ref : null;
+  }
+
+  /** YYYY-MM-DD 형식의 실제 날짜만 통과. ref(기준일)가 있으면 거기서 두 달 넘게 떨어진 날짜는 오류로 본다. */
+  function validDate(s, ref) {
     const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s || "");
     if (!m) return null;
     const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
     if (d.toISOString().slice(0, 10) !== s) return null;
-    const diff = Math.abs(d.getTime() - Date.now()) / 86400000;
-    return diff <= 60 ? s : null; // 수신일에서 두 달 넘게 떨어진 날짜는 오류로 본다
+    if (ref == null) return s;
+    return Math.abs(d.getTime() - ref) / 86400000 <= MAX_DATE_GAP_DAYS ? s : null;
   }
 
-  /** pydantic ExtractedOrder 검증과 같은 역할 + 범위 제한. 형식이 틀리면 throw, 값이 이상하면 확인필요로 보낸다. */
-  function validateExtracted(obj) {
+  /** pydantic ExtractedOrder 검증과 같은 역할 + 범위 제한. 형식이 틀리면 throw, 값이 이상하면 확인필요로 보낸다.
+   *  order(그 결과가 나온 주문)를 넘기면 납품일이 그 주문의 기본 납품일(없으면 수신일)에서 두 달 안인지도 본다.
+   *  넘기지 않으면 날짜는 형식만 본다 — 해석기는 반드시 넘길 것. */
+  function validateExtracted(obj, order) {
     if (!obj || !Array.isArray(obj.lines)) throw new Error("lines 배열 없음");
     if (obj.lines.length > 100) throw new Error("줄이 너무 많음(100 초과)");
+    const ref = dateRef(order);
     return {
       lines: obj.lines.map((l, i) => {
         const where = `lines[${i}]`;
@@ -349,7 +365,7 @@
         let 수량 = l.수량 ?? null, 확신도 = l.확신도, 메모 = l.메모 ? clean(l.메모, 120) : null;
         if (수량 != null && !(Number.isFinite(수량) && 수량 > 0 && 수량 <= MAX_QTY)) { 수량 = null; 확신도 = Math.min(확신도, 0.3); 메모 = "수량이 이상함 — 확인"; }
         return { 품목명_원문: clean(l.품목명_원문, 60).trim() || "(?)", 규격: l.규격 ? clean(l.규격, 20) : null, 수량,
-          단위: l.단위 ? clean(l.단위, 10) : null, 납품일: validDate(l.납품일), 메모, 확신도 };
+          단위: l.단위 ? clean(l.단위, 10) : null, 납품일: validDate(l.납품일, ref), 메모, 확신도 };
       }),
     };
   }
@@ -463,7 +479,7 @@
           set(`unk:${seg}`, { 품목명_원문: seg.slice(0, 40), 규격: null, 수량: null, 단위: null, 납품일: date, 메모: "알아듣지 못한 표현 — 확인", 확신도: 0.3 });
         }
       }
-      return validateExtracted({ lines: [...lines.values()] });
+      return validateExtracted({ lines: [...lines.values()] }, order);
     }
   }
 
