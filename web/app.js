@@ -1,14 +1,19 @@
-// 오더노트 화면 로직. 두 환경에서 돈다.
-//  - 일반 브라우저(GitHub Pages): AI 해석은 Anthropic API 키로 SDK 호출, 파일은 blob 링크로 다운로드, 인쇄 가능
+// 오더노트 화면 로직. 세 환경에서 돈다.
+//  - 일반 브라우저(GitHub Pages), 서버 설정 없음: AI 해석은 Anthropic API 키로 SDK 호출, 파일은 blob 링크로 다운로드, 인쇄 가능.
+//    데이터(품목 사전·거래처·기록·오늘 작업)는 web/store.js 를 통해 이 브라우저의 localStorage 에 저장한다.
+//  - 일반 브라우저, 서버 설정 있음(web/config.js 에 Supabase 주소): 로그인하고, 데이터는 서버에 유통사 단위로 저장한다.
+//    그 화면(로그인·유통사·직원)은 web/account.js 가 맡는다.
 //  - claude.ai Artifact(window.claude 있음): AI 해석은 claude.use("sample")로 보는 사람 계정에서 호출(키 불필요),
 //    파일은 claude.use("downloads")로 저장. 외부 API 호출·직접 다운로드·인쇄는 Artifact에서 막혀 있다.
-// 데이터(품목 사전·거래처·기록·오늘 작업)는 web/store.js 를 통해 localStorage 에 저장한다.
 // 화면에 넣는 글은 전부 esc() 를 거친다(카톡 메시지·백업 파일은 남이 만든 글).
 const ON = window.OrderNote;
 const Kakao = window.OrderNoteKakao;
 const Store = window.OrderNoteStore;
 const CONFIG = window.ORDERNOTE_CONFIG || {};
 const IN_CLAUDE = typeof window.claude?.use === "function";
+const DEMO_MODE = new URLSearchParams(location.search).has("demo");
+// 서버 모드: web/config.js 에 Supabase 주소와 공개 키가 있을 때만. claude.ai 화면과 ?demo= 시연은 언제나 서버 없이 돈다.
+const SERVER = !IN_CLAUDE && !DEMO_MODE && !!(CONFIG.supabaseUrl && CONFIG.supabaseKey && window.OrderNoteCloud);
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => [...document.querySelectorAll(sel)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -20,7 +25,7 @@ const MAX_PASTE = 300000;
 // 받침 유무로 조사를 고른다: 을/를, 은/는
 const particle = (word, withBatchim, without) => { const c = String(word).slice(-1).charCodeAt(0); const k = c >= 0xac00 && c <= 0xd7a3 ? (c - 0xac00) % 28 !== 0 : true; return k ? withBatchim : without; };
 
-const state = { ws: null, sample: null, gold: null, parsed: null, orders: [], result: null, claudeSample: undefined, claudeReady: null, view: null };
+const state = { ws: null, sample: null, gold: null, parsed: null, orders: [], result: null, claudeSample: undefined, claudeReady: null, view: null, server: null };
 
 // ============================================================ 저장
 let saveTimer = null;
@@ -39,7 +44,7 @@ function touch(immediate = false) {
   saveTimer = setTimeout(doSave, 300);
   return true;
 }
-function flushSave() { if (saveTimer) { clearTimeout(saveTimer); doSave(); } }
+async function flushSave() { if (saveTimer) { clearTimeout(saveTimer); doSave(); } }
 window.addEventListener("pagehide", flushSave);
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flushSave(); });
 
@@ -176,14 +181,15 @@ async function setupClaude() {
 }
 
 // ============================================================ 화면 전환
-const VIEWS = ["onboard", "inbox", "items", "clients", "history", "settings"];
+const VIEWS = ["auth", "org", "onboard", "inbox", "items", "clients", "history", "settings"];
+const GATE_VIEWS = ["auth", "org", "onboard"];   // 작업공간이 열리기 전의 화면(메뉴 없음)
 const HASH_TOKEN = { settings: "config" }; // 'settings' 는 claude.ai 보기창이 쓰는 이름이라 피한다
 const viewFromHash = () => { const h = location.hash.slice(1); return Object.keys(HASH_TOKEN).find((k) => HASH_TOKEN[k] === h) || h; };
 function showView(name) {
   state.view = name;
   for (const v of VIEWS) $(`#view-${v}`).hidden = v !== name;
   $$("#nav button").forEach((b) => (b.dataset.view === name ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current")));
-  $("#nav").hidden = name === "onboard";
+  $("#nav").hidden = GATE_VIEWS.includes(name);
   showError("");
   if (name === "items") renderItems();
   if (name === "clients") renderClients();
@@ -191,7 +197,8 @@ function showView(name) {
   if (name === "settings") renderSettings();
   if (name === "inbox") renderEngineLine();
   renderBanners();
-  if (!IN_CLAUDE) { try { history.replaceState(null, "", name === "inbox" || name === "onboard" ? location.pathname + location.search : `#${HASH_TOKEN[name] || name}`); } catch { /* ignore */ } }
+  // 로그인·유통사 화면에서는 주소를 건드리지 않는다(메일 링크의 토큰이 주소에 실려 온다)
+  if (!IN_CLAUDE && name !== "auth" && name !== "org") { try { history.replaceState(null, "", name === "inbox" || name === "onboard" ? location.pathname + location.search : `#${HASH_TOKEN[name] || name}`); } catch { /* ignore */ } }
 }
 
 function renderChrome() {
@@ -206,9 +213,10 @@ function renderChrome() {
 
 function renderBanners() {
   const ws = state.ws;
-  $("#sample-banner").hidden = !(ws && ws.settings.sample && state.view !== "onboard");
+  const gate = GATE_VIEWS.includes(state.view);
+  $("#sample-banner").hidden = !(ws && ws.settings.sample && !gate);
   const bb = $("#backup-banner");
-  if (!ws || ws.settings.sample || !ws.days.length || state.view === "onboard") { bb.hidden = true; return; }
+  if (!ws || ws.settings.sample || !ws.days.length || gate) { bb.hidden = true; return; }
   const last = ws.lastBackupAt ? new Date(ws.lastBackupAt) : null;
   const daysAgo = last ? Math.floor((Date.now() - last.getTime()) / 86400000) : null;
   const stale = daysAgo == null || daysAgo >= 3;
@@ -1129,6 +1137,7 @@ function renderSettings() {
   $$("#engine-choice button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.engine === s.engine)));
   $("#llm-opts").hidden = s.engine !== "llm" || !avail.includes("llm");
   renderBackupStatus();
+  state.server?.renderAccount();
 }
 
 function renderTemplateSettings() {
@@ -1404,7 +1413,7 @@ function bind() {
   $("#items-export").addEventListener("click", () => saveFile(new Blob([Store.itemsCsv(state.ws)], { type: "text/csv;charset=utf-8" }), "품목사전.csv"));
   $("#clients-add").addEventListener("click", addClientRow);
   bindSettings();
-  window.addEventListener("hashchange", () => { const v = viewFromHash(); if (state.ws && VIEWS.includes(v) && v !== "onboard") showView(v); });
+  window.addEventListener("hashchange", () => { const v = viewFromHash(); if (state.ws && VIEWS.includes(v) && !GATE_VIEWS.includes(v) && !GATE_VIEWS.includes(state.view)) showView(v); });
 }
 
 // ============================================================ 시작
@@ -1413,21 +1422,59 @@ async function boot() {
   state.claudeReady = setupClaude(); // 준비되면 엔진 목록이 바뀐다
   loadSampleData().catch(() => { /* 샘플 없이도 동작 */ });
   if (window.__demoReady) await window.__demoReady;   // ?demo= 데모 작업공간 준비 (web/demo.js)
+  if (SERVER) {
+    // 서버 모드: 로그인·유통사 확인이 끝나면 account.js 가 작업공간을 연다
+    try { const { initServer } = await import("./account.js"); state.server = await initServer(serverHooks); }
+    catch (e) { showView("auth"); showError(`서버 연결 화면을 불러오지 못했습니다: ${e.message}`); }
+    return;
+  }
+  await openLocal();
+}
+
+/** 이 브라우저(localStorage)에 저장된 작업공간을 연다. 없으면 시작 화면. */
+async function openLocal() {
   const ws = Store.load();
   if (!ws) { showView("onboard"); return; }
+  await openWorkspace(ws);
+}
+
+/** 작업공간을 화면에 올린다(시작할 때, 서버에서 불러왔을 때). */
+async function openWorkspace(ws) {
   state.ws = ws;
+  state.result = null;
   ON.setDistributor(ws.settings.유통사명, ws.settings.confirmFooter);
   if (!ws.session.deliveryDate) ws.session.deliveryDate = defaultDeliveryDate();
   renderChrome();
   $("#orders").value = ws.session.ordersText || "";
   $("#delivery-date").value = ws.session.deliveryDate;
+  $("#results").hidden = true;
+  $("#progress").textContent = "";
   const v = viewFromHash();
-  showView(VIEWS.includes(v) && v !== "onboard" ? v : "inbox");
+  showView(VIEWS.includes(v) && !GATE_VIEWS.includes(v) ? v : "inbox");
   parseInput();
   if (IN_CLAUDE && ws.settings.engine === "claude") await state.claudeReady;
   // 이어서 작업할 수 있게, 비용이 없을 때(규칙 엔진이거나 AI 결과가 캐시돼 있을 때)만 자동으로 다시 읽는다
   if (state.orders.length && (effectiveEngine() === "rule" || Object.keys(ws.session.extracted).length)) await process();
 }
+
+/** 작업공간을 화면에서 내린다(로그아웃·탈퇴). 저장된 데이터는 건드리지 않는다. */
+function closeWorkspace() {
+  clearTimeout(saveTimer); saveTimer = null;
+  if ($("#resolve-dialog").open) $("#resolve-dialog").close();
+  state.ws = null; state.result = null; state.parsed = null; state.orders = [];
+  $("#orders").value = "";
+  $("#results").hidden = true;
+  $("#progress").textContent = "";
+  renderChrome();
+  if (!IN_CLAUDE) { try { history.replaceState(null, "", location.pathname + location.search); } catch { /* ignore */ } }   // 다음 로그인은 주문 처리 화면부터
+}
+
+// web/account.js(서버 모드 화면)에 넘겨 주는 것들
+const serverHooks = {
+  $, $$, esc, state, CONFIG, Store, ON, showView, showError, renderChrome,
+  openLocal, openWorkspace, closeWorkspace, flushSave,
+  forgetServerData() { /* 3단계에서 채운다 */ },
+};
 
 // 키를 저장하지 않는 설정이면 저장 직전에 키를 뺀다
 const _save = Store.save;
