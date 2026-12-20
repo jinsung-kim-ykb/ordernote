@@ -93,7 +93,10 @@ export class TestDb {
       const i = sig.names.indexOf(k);
       if (i < 0) throw new PgError("42883", `function public.${fn}(${k}) does not exist`);
       const type = sig.types[i];
-      parts.push(type === "jsonb" || type === "json" ? `${k} => (:'args'::jsonb -> '${k}')` : `${k} => (:'args'::jsonb ->> '${k}')::${type}`);
+      // 배열 인자(bigint[] 등)는 PostgREST 처럼 JSON 배열로 받는다
+      parts.push(type === "jsonb" || type === "json" ? `${k} => (:'args'::jsonb -> '${k}')`
+        : type.endsWith("[]") ? `${k} => array(select x::${type.slice(0, -2)} from jsonb_array_elements_text(coalesce(:'args'::jsonb -> '${k}', '[]'::jsonb)) x)`
+        : `${k} => (:'args'::jsonb ->> '${k}')::${type}`);
     }
     return `select public.${fn}(${parts.join(", ")})::text`;
   }
