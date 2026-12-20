@@ -219,7 +219,7 @@ test("받은 글은 데이터다: 지시문처럼 보이는 글이 와도 동작
   assert.equal(db.stored.length, evil.length);
 });
 
-test("수신 토큰과 받은 글은 로그·오류 응답에 남지 않는다 · 함수는 AI 도 외부 호출도 하지 않는다", async () => {
+test("수신 토큰과 받은 글은 로그·오류 응답에 남지 않는다 · 답장을 만들기 전에는 AI 도 외부 호출도 하지 않는다", async () => {
   const SECRET_TEXT = "비밀주문-콩나물-7봉";
   const logs = [];
   const log = (...args) => logs.push(args.join(" "));
@@ -242,11 +242,20 @@ test("수신 토큰과 받은 글은 로그·오류 응답에 남지 않는다 �
   const core = read("supabase/functions/_shared/kakao-in-core.mjs"), fn = read("supabase/functions/kakao-in/index.ts");
   const code = (src) => src.split("\n").filter((l) => !l.trim().startsWith("//") && !l.trim().startsWith("*") && !l.trim().startsWith("/*")).map((l) => l.replace(/\s\/\/ .*$/, "")).join("\n");   // 주석은 빼고 본다
   assert.ok(!/console\./.test(code(core)), "알맹이는 로그를 직접 쓰지 않는다(log 로만)");
-  assert.deepEqual(code(fn).match(/console\.\w+\([^)]*\)/g), ['console.error("kakao-in:", code)']);
+  assert.deepEqual(code(fn).match(/console\.\w+\([^)]*\)/g), ['console.error("kakao-in: auto_failed")', 'console.error("kakao-in:", code)'], "로그는 고정 문구와 사유 이름뿐");
   for (const src of [core, fn]) {
     assert.ok(!/\bfetch\s*\(/.test(code(src)), "외부 호출(fetch) 없음");
     assert.ok(!/anthropic|extract-core|core\.js/i.test(code(src)), "AI 를 부르지 않는다");
   }
+  // 3단계: 자동 처리(해석·AI)는 이 함수가 처음부터 싣지 않는다. 답장을 만든 "뒤에", 새로 저장됐을 때만, 백그라운드 작업 안에서 불러온다.
+  const fnCode = code(fn);
+  assert.deepEqual([...fnCode.matchAll(/^import .* from "([^"]+)";$/gm)].map((m) => m[1]), ["@supabase/server", "../_shared/kakao-in-core.mjs"], "처음부터 싣는 것은 수신에 필요한 것뿐");
+  assert.deepEqual(fnCode.match(/import\("[^"]+"\)/g), ['import("../_shared/auto-deno.ts")'], "자동 처리는 그때 가서 불러온다");
+  const at = (s) => { const i = fnCode.indexOf(s); assert.ok(i >= 0, s); return i; };
+  assert.ok(at("const res = json(out.status, out.body);") < at("background(async () => {"), "답장을 먼저 만든다");
+  assert.ok(at("background(async () => {") < at('await import("../_shared/auto-deno.ts")') && at('await import("../_shared/auto-deno.ts")') < at("return res;"), "자동 처리는 백그라운드 작업 안에만 있다");
+  assert.match(fnCode, /const token = out\.stored \? tokenFromPath\(pathname\) : null;\s*\n\s*if \(token && /, "새로 저장됐을 때만 건다");
+  assert.ok(!/await background\(/.test(fnCode), "백그라운드 작업을 기다리지 않는다");
   assert.match(fn, /withSupabase\(\{ auth: "none"/);
   // 플랫폼의 JWT 검사는 이 함수만 끈다(extract 는 그대로 켜 둔다)
   const toml = read("supabase/config.toml");

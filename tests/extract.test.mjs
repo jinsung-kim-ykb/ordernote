@@ -46,8 +46,8 @@ const fakeModel = (reply = goodReply, extra = {}) => {
 };
 const rejects = (p, status, code) => assert.rejects(p, (e) => e instanceof HttpError && e.status === status && e.code === code);
 
-test("서버 함수가 쓰는 core.js · store.js 는 web/ 의 것과 바이트까지 같다", () => {
-  for (const f of ["core.js", "store.js"]) assert.ok(fs.readFileSync(path.join(root, "web", f)).equals(fs.readFileSync(path.join(root, "supabase/functions/_shared", f))), `${f} 가 다름 — node scripts/sync-shared.mjs`);
+test("서버 함수가 쓰는 core.js · store.js · kakao.js · inbound.js 는 web/ 의 것과 바이트까지 같다", () => {
+  for (const f of ["core.js", "store.js", "kakao.js", "inbound.js"]) assert.ok(fs.readFileSync(path.join(root, "web", f)).equals(fs.readFileSync(path.join(root, "supabase/functions/_shared", f))), `${f} 가 다름 — node scripts/sync-shared.mjs`);
 });
 
 test("입력 검증: 주문 원문·거래처·날짜만 받는다. 프롬프트·모델 같은 다른 키는 거절", () => {
