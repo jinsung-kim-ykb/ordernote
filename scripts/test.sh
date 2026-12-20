@@ -32,6 +32,7 @@ else skip "DB 테스트 (PostgreSQL 에 접속할 수 없음 — TEST_DATABASE_U
 
 if node -e "require('playwright')" >/dev/null 2>&1; then
   run node --test tests/e2e/local.e2e.mjs
+  run node --test tests/e2e/erp-excel.e2e.mjs
   if [ "$have_db" = 1 ]; then
     run node --test tests/e2e/app.e2e.mjs
     run node --test tests/e2e/kakao.e2e.mjs
