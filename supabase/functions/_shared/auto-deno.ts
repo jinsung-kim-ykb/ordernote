@@ -4,7 +4,13 @@
 // admin 은 RLS 를 거치지 않는 서버 전용 클라이언트다. 여기서는 자동 처리용 DB 함수만 부른다.
 // 유통사는 DB 가 정한다(수신 토큰의 해시 또는 로그인한 사용자 ID) — 이 파일은 유통사 번호를 밖에서 받지 않는다.
 // 로그에는 사유 이름만 남긴다. 받은 글·토큰·키는 남기지 않는다.
+//
+// AI: 유통사가 "AI 해석"을 골랐을 때만 부른다(ai-core.mjs). 키는 환경변수 ANTHROPIC_API_KEY 에서 SDK 가 읽는다.
+// 키가 없으면 AI 대신 규칙 엔진으로 처리한다(주문은 처리된다).
+import Anthropic from "@anthropic-ai/sdk";
 import { runAuto } from "./auto-core.mjs";
+import { createAiInterpreter } from "./ai-core.mjs";
+import { makeCallModel } from "./anthropic-call.mjs";
 
 // deno-lint-ignore no-explicit-any
 type Admin = { rpc: (fn: string, args: Record<string, unknown>) => PromiseLike<{ data: any; error: { code?: string } | null }> };
@@ -22,10 +28,20 @@ function autoDb(admin: Admin) {
     plan: (org: string, lease: string, rows: unknown[]) => rpc("auto_plan", { p_org: org, p_lease: lease, p_orders: rows }),
     saveOrder: (org: string, lease: string, row: unknown) => rpc("auto_save_order", { p_org: org, p_lease: lease, p_row: row }),
     finish: (org: string, lease: string, cont: boolean) => rpc("auto_finish", { p_org: org, p_lease: lease, p_continue: cont }),
+    aiBegin: (org: string, limit: number, model: string) => rpc("ai_begin_auto", { p_org: org, p_limit: limit, p_model: model }),
+    aiFinish: (id: number, ok: boolean, inputTokens: number | null, outputTokens: number | null, errorCode: string | null, meta: unknown) =>
+      rpc("ai_finish_call2", { p_id: id, p_ok: ok, p_input_tokens: inputTokens, p_output_tokens: outputTokens, p_error: errorCode, p_meta: meta ?? null }),
   };
 }
 
+let anthropic: Anthropic | null = null;
+// 자동 처리는 기다리는 사람이 없지만 한 실행에 쓰는 시간이 정해져 있다: 한 번의 요청은 20초, SDK 의 다시 시도는 한 번.
+const client = () => (anthropic ??= new Anthropic({ maxRetries: 1, timeout: 20_000 }));
+
 /** 한 유통사의 받아 둔 글을 처리한다. by = { tokenHash } 또는 { userId }. 돌려주는 값은 숫자와 사유 이름뿐이다. */
 export function runAutoDeno({ admin, by, env }: { admin: Admin; by: { tokenHash?: string; userId?: string }; env: Record<string, string> }) {
-  return runAuto({ db: autoDb(admin), by, env, log: (code: string) => console.error("auto:", code) });
+  const db = autoDb(admin);
+  // deno-lint-ignore no-explicit-any
+  const callModel = env.ANTHROPIC_API_KEY ? makeCallModel((params: any) => client().messages.create(params), (code: string, status: number) => console.error("auto: Anthropic", code, status)) : null;
+  return runAuto({ db, by, interpreter: createAiInterpreter({ db, callModel, env }), env, log: (code: string) => console.error("auto:", code) });
 }

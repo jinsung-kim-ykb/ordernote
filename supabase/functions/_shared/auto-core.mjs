@@ -211,6 +211,7 @@ async function processRound({ db, org, lease, ctx, interpreter, env }) {
  *   interpreter : AI 해석기(없으면 기본 규칙만). { mode(ws, env) → 'rule' | 'ai', start(shared) → { interpret(order) → { ext, engine, cacheable, aiError } } }
  * 돌려주는 값: { ok, reason?, rounds, orders, processed, failed, ai, fallback, duplicate, unassigned, ignored } — 숫자와 사유 이름만.
  *   reason = 'busy' 는 실패가 아니다: 다른 실행이 돌고 있고, 그 실행이 끝낼 때 한 번 더 돈다.
+ * @param {{ db: any, by: any, interpreter?: any, env?: Record<string, string | undefined>, now?: () => number, log?: (code: string) => void }} opts
  */
 export async function runAuto({ db, by, interpreter = null, env = {}, now = () => Date.now(), log = (_code) => {} }) {
   const total = { ok: true, rounds: 0, orders: 0, processed: 0, failed: 0, ai: 0, fallback: 0, duplicate: 0, unassigned: 0, ignored: 0 };

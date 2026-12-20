@@ -54,6 +54,8 @@
     invalid_input: "주문 내용을 서버가 받아들이지 않았습니다.",
     upstream_error: "AI 응답을 받지 못했습니다.",
     upstream_busy: "AI 서버가 바쁩니다.",
+    timeout: "AI 응답이 제때 오지 않았습니다.",
+    tool_limit: "AI가 정해진 횟수 안에 읽기를 끝내지 못했습니다.",
     invalid_output: "AI 응답이 형식에 맞지 않았습니다.",
     server_error: "서버에서 처리하지 못했습니다.",
     refused: "AI가 이 주문의 해석을 거절했습니다.",
@@ -178,7 +180,7 @@
           if (e && Object.prototype.hasOwnProperty.call(STOP, e.code)) ex.stopped = STOP[e.code](e);
           if (e && e.code === "daily_limit") noteUsage({ used: e.used, limit: e.limit });
           // 연결 문제·일시적인 업스트림 오류만 한 번 더 해 본다. 입력 거절·상한 초과는 다시 해도 같다.
-          const retry = !ex.stopped && !!e && (e.network || e.code === "upstream_error" || e.code === "upstream_busy");
+          const retry = !ex.stopped && !!e && (e.network || e.code === "upstream_error" || e.code === "upstream_busy" || e.code === "timeout");
           throw Object.assign(new Error(describeError(e)), { retry });
         }
         noteUsage(data && data.usage);

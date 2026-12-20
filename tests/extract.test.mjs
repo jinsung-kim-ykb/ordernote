@@ -73,11 +73,22 @@ test("프롬프트는 서버가 core.js 로 만든다: 그 유통사의 품목 �
   assert.equal(req.system, ON.SYSTEM_PROMPT);
   assert.deepEqual(req.schema, ON.ORDER_SCHEMA);
   const order = parseRequest(goodBody());
-  assert.equal(req.user, ON.llmPrompt(order, Store.history(ws), new ON.Catalog(ws.items, ws.clientAliases)), "화면이 키로 직접 부를 때와 같은 프롬프트");
-  assert.ok(req.user.includes("어제 거 그대로") && req.user.includes("[품목 마스터(참고용)]") && req.user.includes("대파"));
+  // 3단계: 내용은 화면이 키로 직접 부를 때의 프롬프트(llmPrompt)와 같고, 프롬프트 캐싱이 되게 순서만 바꾼다
+  //   시스템 규칙 → 품목 마스터(req.cached — 여기까지 캐시) → 거래처·시각·기본 납품일·직전 주문·메시지(req.user)
+  const catalog = new ON.Catalog(ws.items, ws.clientAliases);
+  const parts = ON.llmPromptParts(order, Store.history(ws), catalog);
+  assert.equal(req.kind, "single");
+  assert.equal(req.cached, `[품목 마스터(참고용)]\n${parts.catalog}`);
+  assert.equal(req.user, `${parts.head}\n\n[직전 주문]\n${parts.history}\n\n[메시지]\n${parts.message}`);
+  assert.equal(ON.llmPrompt(order, Store.history(ws), catalog), `${parts.head}\n\n[직전 주문]\n${parts.history}\n\n${req.cached}\n\n[메시지]\n${parts.message}`, "같은 조각으로 만든 화면 쪽 프롬프트");
+  assert.ok(req.user.includes("어제 거 그대로") && req.cached.includes("- 대파 |") && !req.user.includes("[품목 마스터"));
   assert.ok(!req.user.includes("[직전 주문]\n없음"), "DB 에 있는 그 거래처의 직전 주문이 들어간다");
+  assert.ok(!req.cached.includes("온달고깃집") && !req.cached.includes("어제 거"), "캐시되는 앞부분에는 주문마다 달라지는 글이 없다");
   assert.deepEqual(db.calls, [{ userId: "user-a", limit: 500, model: "claude-haiku-5-5" }]);
-  assert.deepEqual(db.finished, [[1, true, 4321, 87, null]], "호출 기록: 성공 여부와 토큰 수");
+  assert.deepEqual(db.finished.map((f) => f.slice(0, 5)), [[1, true, 4321, 87, null]], "호출 기록: 성공 여부와 토큰 수");
+  const meta = db.finished[0][5];
+  assert.deepEqual([meta.mode, meta.turns, meta.tool_calls, meta.tools], ["single", 1, 0, {}], "호출 기록: 방식·왕복 수·도구 호출 수");
+  assert.ok(!JSON.stringify(db.finished).includes("어제 거 그대로"), "호출 기록에 주문 원문이 없다");
   // 모델·상한은 서버 환경변수로만 바뀐다
   const db2 = fakeDb(), model2 = fakeModel();
   await handleExtract({ body: goodBody(), userId: "user-a", db: db2, callModel: model2, env: { ORDERNOTE_MODEL: "claude-sonnet-5-5", ORDERNOTE_DAILY_LIMIT: "30" } });
@@ -85,7 +96,7 @@ test("프롬프트는 서버가 core.js 로 만든다: 그 유통사의 품목 �
   assert.deepEqual([dailyLimit({}), dailyLimit({ ORDERNOTE_DAILY_LIMIT: "abc" }), dailyLimit({ ORDERNOTE_DAILY_LIMIT: "0" })], [500, 500, 0]);
   // DB 에 이상한 값이 들어 있어도 migrate 를 거쳐 프롬프트가 만들어진다
   const p = buildPrompt(order, { items: [{ 품목명: "대파", 단위: "단" }, "쓰레기", { 품목명: "" }], clients: "x", evil: 1 }, null);
-  assert.ok(p.user.includes("- 대파 |") && !p.user.includes("쓰레기"));
+  assert.ok(p.cached.includes("- 대파 |") && !p.cached.includes("쓰레기") && !p.user.includes("쓰레기"));
 });
 
 test("거절되는 요청은 모델을 부르지 않고 호출 수도 세지 않는다", async () => {
