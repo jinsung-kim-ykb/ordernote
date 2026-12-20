@@ -23,9 +23,10 @@ const Kakao = globalThis.OrderNoteKakao;
 const Inbound = globalThis.OrderNoteInbound;
 
 export const LEASE_SECONDS = 120;          // 자리표 길이. DB 함수가 저장할 때마다 연장한다
-export const MAX_ROUNDS = 5;               // 처리하는 동안 새 글이 계속 와도 한 실행이 도는 횟수
+export const MAX_ROUNDS = 10;              // 한 실행이 도는 바퀴 수(주문이 많이 쌓였거나 처리하는 동안 새 글이 계속 와도 여기까지)
 export const DEFAULT_BUDGET_MS = 100_000;  // 한 실행이 쓰는 시간. 넘으면 남은 것은 다음 실행에 맡긴다(환경변수 ORDERNOTE_AUTO_BUDGET_MS)
 export const CONCURRENCY = 4;              // 한 번에 읽는 주문 수(화면의 서버 AI 추출기와 같다)
+export const BATCH = 20;                   // 한 바퀴에 처리하는 주문 수. 더 있으면 같은 실행이 이어서 돈다(환경변수 ORDERNOTE_AUTO_BATCH)
 const HASH_VERSION = 1;                    // 입력 해시를 만드는 방식이 바뀌면 올린다(전부 다시 처리된다)
 
 export async function sha256Hex(text) {
@@ -36,6 +37,11 @@ export async function sha256Hex(text) {
 export function budgetMs(env) {
   const n = Number.parseInt(env?.ORDERNOTE_AUTO_BUDGET_MS ?? "", 10);
   return Number.isFinite(n) && n >= 1000 ? Math.min(n, 300_000) : DEFAULT_BUDGET_MS;
+}
+
+export function batchSize(env) {
+  const n = Number.parseInt(env?.ORDERNOTE_AUTO_BATCH ?? "", 10);
+  return Number.isFinite(n) && n >= 1 ? Math.min(n, 200) : BATCH;
 }
 
 /** 자동 처리를 꺼 두었는가(환경변수 ORDERNOTE_AUTO=off). 끄면 2단계처럼 받아서 쌓아 두기만 한다. */
@@ -154,11 +160,12 @@ async function processRound({ db, org, lease, ctx, interpreter, env }) {
       body_hash: ON.hashText(o.본문), message_ids: o.messageIds });
   }
   for (const id of built.ignoredIds) planRows.push({ order_key: `!msg:${id}`, input_hash: await sha256Hex(`ignored:${HASH_VERSION}:${id}`), message_ids: [id], ignored: true });
-  const plan = await db.plan(org, lease, planRows);
+  const plan = await db.plan(org, lease, planRows, batchSize(env));       // 한 바퀴에 정해진 건수까지만(오래된 것부터). 나머지는 다음 바퀴
   if (!plan || plan.ok !== true) throw Object.assign(new Error("plan"), { code: (plan && plan.reason) || "plan_failed" });
   const todoKeys = new Set(Array.isArray(plan.todo) ? plan.todo : []);
   const todo = targets.filter((o) => todoKeys.has(o.key));
-  const stats = { orders: targets.length, processed: 0, failed: 0, ai: 0, fallback: 0, duplicate: 0, unassigned: built.unassignedIds.length, ignored: built.ignoredIds.length };
+  const stats = { orders: targets.length, processed: 0, failed: 0, ai: 0, fallback: 0, duplicate: 0, unassigned: built.unassignedIds.length, ignored: built.ignoredIds.length,
+    deferred: Number.isFinite(plan.deferred) ? plan.deferred : 0 };
   if (!todo.length) return stats;
 
   const catalog = new ON.Catalog(ws.items, ws.clientAliases);
@@ -171,6 +178,8 @@ async function processRound({ db, org, lease, ctx, interpreter, env }) {
     try {
       prepared.set(o, reader ? await reader.interpret(o) : { ext: await rule.extract(o), engine: "rule", cacheable: false, aiError: null });
     } catch (e) { prepared.set(o, { error: errorCode(e) }); }
+    // 주문 하나를 읽을 때마다 자리표를 연장한다(AI 가 느려도 다른 실행이 같은 주문을 또 읽기 시작하지 않게)
+    if (db.hold) { try { await db.hold(org, lease); } catch { /* 저장할 때 다시 확인된다 */ } }
   });
 
   // 검증·매칭: 화면과 같은 runOrders. 이번에 읽지 않은 주문(이미 처리된 것)은 규칙 엔진으로 채운다 — 나중 글이 앞 주문을 고치는 표시 등은 주문 전체를 봐야 한다.
@@ -206,8 +215,8 @@ async function processRound({ db, org, lease, ctx, interpreter, env }) {
  *   by          : { tokenHash } (카카오 수신 직후) 또는 { userId } (화면이 깨운 경우). 유통사는 DB 가 이것으로 정한다 — 인자로 유통사를 받지 않는다.
  *   db          : DB 함수 묶음
  *     begin({ tokenHash, userId, leaseSeconds }) → auto_begin    context(org, lease) → auto_context
- *     plan(org, lease, rows) → auto_plan                         saveOrder(org, lease, row) → auto_save_order
- *     finish(org, lease, cont) → auto_finish
+ *     plan(org, lease, rows, limit) → auto_plan                  saveOrder(org, lease, row) → auto_save_order
+ *     finish(org, lease, cont) → auto_finish                     hold(org, lease) → auto_hold (자리표 연장. 없어도 된다)
  *   interpreter : AI 해석기(없으면 기본 규칙만). { mode(ws, env) → 'rule' | 'ai', start(shared) → { interpret(order) → { ext, engine, cacheable, aiError } } }
  * 돌려주는 값: { ok, reason?, rounds, orders, processed, failed, ai, fallback, duplicate, unassigned, ignored } — 숫자와 사유 이름만.
  *   reason = 'busy' 는 실패가 아니다: 다른 실행이 돌고 있고, 그 실행이 끝낼 때 한 번 더 돈다.
@@ -233,7 +242,13 @@ export async function runAuto({ db, by, interpreter = null, env = {}, now = () =
       const r = await processRound({ db, org, lease, ctx, interpreter, env });
       for (const k of ["processed", "failed", "ai", "fallback", "duplicate"]) total[k] += r[k];
       for (const k of ["orders", "unassigned", "ignored"]) total[k] = r[k];
-      const fin = await db.finish(org, lease, total.rounds < MAX_ROUNDS && now() - started < budget);
+      const more = total.rounds < MAX_ROUNDS && now() - started < budget;
+      if (r.deferred > 0 && more) {                  // 한 바퀴 몫을 넘는 주문이 남았다: 자리를 쥔 채로 자료를 다시 읽고 이어서
+        ctx = await db.context(org, lease);
+        if (!ctx || ctx.ok !== true) break;
+        continue;
+      }
+      const fin = await db.finish(org, lease, more);
       if (!fin || !fin.again) break;
       ctx = await db.context(org, lease);            // 처리하는 동안 새 글이 왔다: 자료를 다시 읽고 한 번 더
       if (!ctx || ctx.ok !== true) break;

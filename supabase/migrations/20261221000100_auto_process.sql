@@ -187,16 +187,20 @@ end $$;
 -- 하는 일
 --   1. 더 이상 맞지 않는 행을 지운다: 아직 가져가지 않은 글이 들어 있는데 이번 목록에 없는 주문(묶음이 바뀌었다).
 --   2. 주문마다: 같은 입력(input_hash)으로 이미 끝난 행(done · skipped · failed · ignored)은 건너뛴다 → 두 번 처리하지 않는다.
---      새 주문이거나 입력이 달라졌으면 시도 횟수를 1로, 다시 시도하는 주문이면 +1. 3번을 넘으면 failed 로 두고 건너뛴다.
--- 돌려주는 값: { ok: true, todo: [order_key, ...] }  |  { ok: false, reason: 'lost_lease' | 'invalid_input' }
-create function public.auto_plan(p_org uuid, p_lease uuid, p_orders jsonb) returns jsonb
+--      새 주문이거나 입력이 달라졌으면 시도 횟수를 0부터 다시 센다. 처리하려고 고를 때마다 +1. 이미 3번 시도했으면 failed 로 두고 건너뛴다.
+--   3. 한 번에 처리할 주문은 p_limit 건까지만 고른다(오래된 것부터). 나머지는 시도 횟수를 세지 않고 남겨 둔다(deferred) → 같은 실행이 이어서 한다.
+-- 돌려주는 값: { ok: true, todo: [order_key, ...], deferred: 남겨 둔 주문 수 }  |  { ok: false, reason: 'lost_lease' | 'invalid_input' }
+create function public.auto_plan(p_org uuid, p_lease uuid, p_orders jsonb, p_limit integer default 20) returns jsonb
 language plpgsql security definer set search_path = '' as $$
 declare
   o jsonb;
   r public.auto_orders;
   v_key text; v_hash text; v_ids bigint[];
+  v_ignored boolean;
   v_keys text[] := '{}';
   v_todo text[] := '{}';
+  v_deferred integer := 0;
+  v_limit integer := least(greatest(coalesce(p_limit, 20), 1), 200);
   v_max integer := app_private.auto_max_attempts();
 begin
   if not app_private.auto_hold(p_org, p_lease) then return jsonb_build_object('ok', false, 'reason', 'lost_lease'); end if;
@@ -217,33 +221,43 @@ begin
     end if;
     select coalesce(array_agg(x::bigint), '{}') into v_ids from jsonb_array_elements_text(coalesce(o -> 'message_ids', '[]'::jsonb)) x;
 
+    v_ignored := coalesce((o ->> 'ignored')::boolean, false);
     select * into r from public.auto_orders where org_id = p_org and order_key = v_key for update;
     if not found or r.input_hash <> v_hash then
-      -- 새 주문이거나 입력이 달라졌다(글이 더 왔다 · 거래처/납품일/읽는 방법이 바뀌었다): 처음부터 다시
+      -- 새 주문이거나 입력이 달라졌다(글이 더 왔다 · 거래처/납품일/읽는 방법이 바뀌었다): 처음부터 다시(시도 횟수 0)
       insert into public.auto_orders (org_id, order_key, client_name, at_text, base_date, body_hash, input_hash, message_ids, status, attempts)
         values (p_org, v_key, left(coalesce(o ->> 'client_name', ''), 60), coalesce(o ->> 'at_text', ''), nullif(o ->> 'base_date', '')::date,
-                left(coalesce(o ->> 'body_hash', ''), 20), v_hash, v_ids,
-                case when coalesce((o ->> 'ignored')::boolean, false) then 'ignored' else 'retry' end,
-                case when coalesce((o ->> 'ignored')::boolean, false) then 0 else 1 end)
+                left(coalesce(o ->> 'body_hash', ''), 20), v_hash, v_ids, case when v_ignored then 'ignored' else 'retry' end, 0)
       on conflict (org_id, order_key) do update
         set client_name = excluded.client_name, at_text = excluded.at_text, base_date = excluded.base_date, body_hash = excluded.body_hash,
-            input_hash = excluded.input_hash, message_ids = excluded.message_ids, status = excluded.status, attempts = excluded.attempts,
+            input_hash = excluded.input_hash, message_ids = excluded.message_ids, status = excluded.status, attempts = 0,
             error = null, engine = null, cacheable = false, ai_error = null, result = null,
-            lines = 0, pending_lines = 0, auto_lines = 0, processed_at = null, updated_at = now();
-      if not coalesce((o ->> 'ignored')::boolean, false) then v_todo := v_todo || v_key; end if;
-    elsif r.status = 'retry' then
-      if r.attempts >= v_max then
-        update public.auto_orders set status = 'failed', error = coalesce(error, 'gave_up'), updated_at = now() where id = r.id;
-      else
-        update public.auto_orders set attempts = attempts + 1, message_ids = v_ids, updated_at = now() where id = r.id;
-        v_todo := v_todo || v_key;
-      end if;
-    else
+            lines = 0, pending_lines = 0, auto_lines = 0, processed_at = null, updated_at = now()
+      returning * into r;
+    elsif r.status <> 'retry' then
       -- done · skipped · failed · ignored 이고 입력이 같다: 다시 처리하지 않는다
       if r.message_ids is distinct from v_ids then update public.auto_orders set message_ids = v_ids where id = r.id; end if;
+      continue;
+    end if;
+    if r.status <> 'retry' then continue; end if;      -- 방금 넣은 '주문이 아닌 글'
+    -- 처리할 주문(retry): 시도 횟수가 다 찼으면 처리 실패, 이번 몫이 남아 있으면 시도 횟수를 세고 고른다, 아니면 남겨 둔다
+    if r.attempts >= v_max then
+      update public.auto_orders set status = 'failed', error = coalesce(error, 'gave_up'), updated_at = now() where id = r.id;
+    elsif coalesce(array_length(v_todo, 1), 0) < v_limit then
+      update public.auto_orders set attempts = attempts + 1, message_ids = v_ids, updated_at = now() where id = r.id;
+      v_todo := v_todo || v_key;
+    else
+      v_deferred := v_deferred + 1;
     end if;
   end loop;
-  return jsonb_build_object('ok', true, 'todo', to_jsonb(v_todo));
+  return jsonb_build_object('ok', true, 'todo', to_jsonb(v_todo), 'deferred', v_deferred);
+end $$;
+
+-- 자리표 연장(한 주문을 읽을 때마다 부른다). 내 자리표가 아니면 false — 그 실행은 더 저장하지 못한다.
+create function public.auto_hold(p_org uuid, p_lease uuid) returns boolean
+language plpgsql security definer set search_path = '' as $$
+begin
+  return app_private.auto_hold(p_org, p_lease);
 end $$;
 
 -- ------------------------------------------------------------ 서버 전용: 결과 저장
@@ -338,12 +352,12 @@ end $$;
 
 revoke all on function
   public.auto_begin(text, uuid, integer), public.auto_context(uuid, uuid), public.auto_finish(uuid, uuid, boolean),
-  public.auto_plan(uuid, uuid, jsonb), public.auto_save_order(uuid, uuid, jsonb),
+  public.auto_plan(uuid, uuid, jsonb, integer), public.auto_hold(uuid, uuid), public.auto_save_order(uuid, uuid, jsonb),
   public.ai_begin_auto(uuid, integer, text), public.ai_finish_call2(bigint, boolean, integer, integer, text, jsonb)
   from public, anon, authenticated;
 grant execute on function
   public.auto_begin(text, uuid, integer), public.auto_context(uuid, uuid), public.auto_finish(uuid, uuid, boolean),
-  public.auto_plan(uuid, uuid, jsonb), public.auto_save_order(uuid, uuid, jsonb),
+  public.auto_plan(uuid, uuid, jsonb, integer), public.auto_hold(uuid, uuid), public.auto_save_order(uuid, uuid, jsonb),
   public.ai_begin_auto(uuid, integer, text), public.ai_finish_call2(bigint, boolean, integer, integer, text, jsonb)
   to service_role;
 

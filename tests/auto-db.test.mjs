@@ -52,7 +52,8 @@ db.rpc(B, "save_workspace", { p_expected: 0, p_data: Store.splitWorkspace(ws2).d
 const autoDb = {
   begin: async (a) => db.rpcService("auto_begin", { p_token_hash: a.tokenHash, p_user: a.userId, p_lease_seconds: a.leaseSeconds }),
   context: async (org, lease) => db.rpcService("auto_context", { p_org: org, p_lease: lease }),
-  plan: async (org, lease, rows) => db.rpcService("auto_plan", { p_org: org, p_lease: lease, p_orders: rows }),
+  plan: async (org, lease, rows, limit) => db.rpcService("auto_plan", { p_org: org, p_lease: lease, p_orders: rows, p_limit: limit }),
+  hold: async (org, lease) => db.rpcService("auto_hold", { p_org: org, p_lease: lease }),
   saveOrder: async (org, lease, row) => db.rpcService("auto_save_order", { p_org: org, p_lease: lease, p_row: row }),
   finish: async (org, lease, cont) => db.rpcService("auto_finish", { p_org: org, p_lease: lease, p_continue: cont }),
 };
@@ -293,6 +294,28 @@ test("처리 도중 오류: 다시 시도하고, 3번 실패하면 '처리 실�
   assert.equal(db.rpcService("auto_save_order", { p_org: org1, p_lease: dead.lease, p_row: { order_key: "가람식당|2026-12-21 21:00", input_hash: "c".repeat(64), status: "error", error: "late" } }).applied, false, "죽었던 실행이 뒤늦게 쓰려 해도 반영되지 않는다");
 });
 
+test("주문이 많이 쌓였을 때: 한 바퀴에 정해진 건수만 처리하고 이어서 돈다 · 차례가 오지 않은 주문은 시도 횟수를 세지 않는다", async () => {
+  for (let i = 0; i < 5; i++) await send(token1, "user-garam", `대파 ${i + 1}단`, `2026-12-22 1${i}:00`);
+  const mine = () => rowsOf(org1).filter((x) => x.at_text.startsWith("2026-12-22")).map((x) => [x.status, x.attempts]);
+  // 시간이 다 된 실행(가짜 시계): 첫 바퀴 2건만 처리하고 자리를 내놓는다. 나머지 3건은 시도한 적이 없다(0번)
+  let t = 0;
+  const first = await auto({ userId: A }, { env: { ORDERNOTE_AUTO_BATCH: "2", ORDERNOTE_AUTO_BUDGET_MS: "1000" }, now: () => (t += 1200) });
+  assert.deepEqual([first.ok, first.processed], [true, 2]);
+  assert.deepEqual(mine(), [["done", 1], ["done", 1], ["retry", 0], ["retry", 0], ["retry", 0]], "오래된 것부터 2건");
+  const st = db.rpc(A, "auto_status");
+  assert.deepEqual([st.waiting, st.running], [3, false], "남은 글은 '처리 대기'로 보인다 → 화면이나 다음 수신이 이어서 처리한다");
+  // 다음 실행: 2건씩 두 바퀴를 이어 돌아 끝낸다. 모두 한 번씩만 시도했다
+  const next = await auto({ tokenHash: sha(token1) }, { env: { ORDERNOTE_AUTO_BATCH: "2" } });
+  assert.deepEqual([next.ok, next.processed, next.rounds], [true, 3, 2]);
+  assert.deepEqual(mine(), Array(5).fill(["done", 1]));
+  assert.equal(db.rpc(A, "auto_status").waiting, 0);
+  // 자리표 연장: 내 자리표일 때만 true
+  const run = db.rpcService("auto_begin", { p_user: A });
+  assert.deepEqual([db.rpcService("auto_hold", { p_org: org1, p_lease: run.lease }), db.rpcService("auto_hold", { p_org: org1, p_lease: crypto.randomUUID() })], [true, false]);
+  db.rpcService("auto_finish", { p_org: org1, p_lease: run.lease, p_continue: false });
+  assert.equal(db.rpcService("auto_hold", { p_org: org1, p_lease: run.lease }), false, "끝낸 뒤에는 연장되지 않는다");
+});
+
 test("다른 유통사: 결과를 읽을 수 없고, 서버 전용 함수는 브라우저가 부를 수 없다", async () => {
   await send(token2, "user-other", "대파 9단", "2026-12-20 20:00");
   db.rpc(B, "kakao_assign_sender", { p_sender: senderId("user-other"), p_client: "남의식당" });
@@ -316,7 +339,7 @@ test("다른 유통사: 결과를 읽을 수 없고, 서버 전용 함수는 브
   // 서버 전용 함수: 로그인한 사용자도, 로그인하지 않은 사람도 부를 수 없다
   const lease = crypto.randomUUID();
   for (const [fn, args] of [["auto_begin", { p_user: A }], ["auto_begin", { p_token_hash: sha(token1) }], ["auto_context", { p_org: org1, p_lease: lease }],
-    ["auto_plan", { p_org: org1, p_lease: lease, p_orders: [] }], ["auto_save_order", { p_org: org1, p_lease: lease, p_row: {} }], ["auto_finish", { p_org: org1, p_lease: lease }],
+    ["auto_plan", { p_org: org1, p_lease: lease, p_orders: [] }], ["auto_hold", { p_org: org1, p_lease: lease }], ["auto_save_order", { p_org: org1, p_lease: lease, p_row: {} }], ["auto_finish", { p_org: org1, p_lease: lease }],
     ["ai_begin_auto", { p_org: org1, p_limit: 500 }], ["ai_finish_call2", { p_id: 1, p_ok: true }]]) {
     expectPgError(() => db.rpc(B, fn, args), "42501");
     expectPgError(() => db.rpcAnon(fn, args), "42501");

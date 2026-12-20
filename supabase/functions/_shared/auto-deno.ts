@@ -25,7 +25,8 @@ function autoDb(admin: Admin) {
     begin: (a: { tokenHash: string | null; userId: string | null; leaseSeconds: number }) =>
       rpc("auto_begin", { p_token_hash: a.tokenHash, p_user: a.userId, p_lease_seconds: a.leaseSeconds }),
     context: (org: string, lease: string) => rpc("auto_context", { p_org: org, p_lease: lease }),
-    plan: (org: string, lease: string, rows: unknown[]) => rpc("auto_plan", { p_org: org, p_lease: lease, p_orders: rows }),
+    plan: (org: string, lease: string, rows: unknown[], limit: number) => rpc("auto_plan", { p_org: org, p_lease: lease, p_orders: rows, p_limit: limit }),
+    hold: (org: string, lease: string) => rpc("auto_hold", { p_org: org, p_lease: lease }),
     saveOrder: (org: string, lease: string, row: unknown) => rpc("auto_save_order", { p_org: org, p_lease: lease, p_row: row }),
     finish: (org: string, lease: string, cont: boolean) => rpc("auto_finish", { p_org: org, p_lease: lease, p_continue: cont }),
     aiBegin: (org: string, limit: number, model: string) => rpc("ai_begin_auto", { p_org: org, p_limit: limit, p_model: model }),

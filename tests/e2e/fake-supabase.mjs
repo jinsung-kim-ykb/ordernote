@@ -34,7 +34,8 @@ export async function startFakeSupabase({ port = 0, autoconfirm = true, publisha
   const autoDb = {
     begin: async (a) => db.rpcService("auto_begin", { p_token_hash: a.tokenHash, p_user: a.userId, p_lease_seconds: a.leaseSeconds }),
     context: async (org, lease) => db.rpcService("auto_context", { p_org: org, p_lease: lease }),
-    plan: async (org, lease, rows) => db.rpcService("auto_plan", { p_org: org, p_lease: lease, p_orders: rows }),
+    plan: async (org, lease, rows, limit) => db.rpcService("auto_plan", { p_org: org, p_lease: lease, p_orders: rows, p_limit: limit }),
+    hold: async (org, lease) => db.rpcService("auto_hold", { p_org: org, p_lease: lease }),
     saveOrder: async (org, lease, row) => db.rpcService("auto_save_order", { p_org: org, p_lease: lease, p_row: row }),
     finish: async (org, lease, cont) => db.rpcService("auto_finish", { p_org: org, p_lease: lease, p_continue: cont }),
     aiBegin: async (org, limit, model) => db.rpcService("ai_begin_auto", { p_org: org, p_limit: limit, p_model: model }),
