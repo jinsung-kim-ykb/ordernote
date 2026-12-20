@@ -15,6 +15,7 @@ run node web/eval.test.cjs
 run node web/store.test.cjs
 run node web/cloud.test.cjs
 run node web/inbound.test.cjs
+run node web/ecount.test.cjs
 run node scripts/sync-shared.mjs --check
 run node --test tests/extract.test.mjs
 run node --test tests/kakao-in.test.mjs
