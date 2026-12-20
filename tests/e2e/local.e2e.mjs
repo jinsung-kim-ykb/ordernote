@@ -61,15 +61,16 @@ test("서버 설정이 없으면 로그인 없이 지금처럼 동작한다 (샘
   assert.equal(await page.textContent("#k-orders"), "20건");
   assert.equal(await page.textContent("#ws-name"), "테스트유통");
   // 서버 모드에서만 쓰는 것들은 보이지도, 불러오지도 않는다
-  for (const sel of ["#sync-status", "#lock-banner", "#conflict-banner", "#legal-links"]) assert.equal(await page.isVisible(sel), false, sel);
+  for (const sel of ["#sync-status", "#lock-banner", "#conflict-banner", "#legal-links", "#kakao-in", "#kakao-assign"]) assert.equal(await page.isVisible(sel), false, sel);
   await page.click('#nav button[data-view="settings"]');
   assert.equal(await page.isVisible("#account-card"), false);
+  assert.equal(await page.isVisible("#kakao-card"), false, "카카오 채널 수신 설정은 서버 모드에서만");
   assert.equal(await page.isVisible("#s-reset"), true);
   assert.equal((await page.textContent("#engine-llm-title")).trim(), "AI 해석 (Anthropic API 키 필요)");
   await page.click('#engine-choice button[data-engine="llm"]');
   assert.equal(await page.isVisible("#s-key"), true, "서버 없는 모드에서는 지금처럼 API 키를 직접 넣는다");
   await page.click('#engine-choice button[data-engine="rule"]');
-  assert.ok(!requested.some((p) => /supabase|account\.js/.test(p)), `서버 모드 파일을 불러옴: ${requested.filter((p) => /supabase|account\.js/.test(p))}`);
+  assert.ok(!requested.some((p) => /supabase|account\.js|inbound/.test(p)), `서버 모드 파일을 불러옴: ${requested.filter((p) => /supabase|account\.js|inbound/.test(p))}`);
   // 저장은 이 브라우저(localStorage)에
   await page.waitForFunction(() => !!localStorage.getItem("ordernote.workspace.v1"));
   assert.deepEqual(await page.evaluate(() => Object.keys(localStorage).filter((k) => !k.startsWith("ordernote.workspace.v1"))), []);

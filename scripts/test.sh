@@ -14,6 +14,7 @@ skip() { echo; echo "– 건너뜀: $1"; }
 run node web/eval.test.cjs
 run node web/store.test.cjs
 run node web/cloud.test.cjs
+run node web/inbound.test.cjs
 run node scripts/sync-shared.mjs --check
 run node --test tests/extract.test.mjs
 run node --test tests/kakao-in.test.mjs
@@ -27,7 +28,10 @@ else skip "DB 테스트 (PostgreSQL 에 접속할 수 없음 — TEST_DATABASE_U
 
 if node -e "require('playwright')" >/dev/null 2>&1; then
   run node --test tests/e2e/local.e2e.mjs
-  if [ "$have_db" = 1 ]; then run node --test tests/e2e/app.e2e.mjs; else skip "서버 모드 화면 테스트 (PostgreSQL 필요)"; fi
+  if [ "$have_db" = 1 ]; then
+    run node --test tests/e2e/app.e2e.mjs
+    run node --test tests/e2e/kakao.e2e.mjs
+  else skip "서버 모드 화면 테스트 (PostgreSQL 필요)"; fi
 else
   skip "화면 테스트 (Playwright 없음 — npm install --no-save playwright && npx playwright install chromium)"
 fi

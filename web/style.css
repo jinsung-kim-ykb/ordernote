@@ -244,6 +244,18 @@ body.readonly .panel [data-resolve], body.readonly .panel [data-undo], body.read
 body.readonly #confirm-day, body.readonly #new-day, body.readonly #run, body.readonly #load-sample-orders, body.readonly #clear-orders,
 body.readonly #leave-sample { display: none !important; }
 body.readonly #orders { opacity: 0.75; }
+/* 카카오톡 채널로 받은 주문: 건수 알림 · 처음 보는 발신자 지정 · 수신 설정 */
+body.readonly #kakao-in-import, body.readonly #kakao-assign { display: none !important; }
+#kakao-card h3 { margin: 18px 0 0; font-size: 15px; }
+#kakao-url { font-family: var(--mono); font-size: 13px; }
+#kakao-reply { font: 14px/1.6 var(--font); }
+.kakao-sender { border: 1px solid var(--border); border-radius: 8px; padding: 12px; margin-top: 10px; background: var(--surface-2); display: grid; gap: 8px; }
+.kakao-msgs { display: grid; gap: 4px; max-height: 220px; overflow: auto; }
+.kakao-msg { font-size: 14px; }
+.kakao-body { white-space: pre-wrap; word-break: break-word; }
+.kakao-pick { align-items: flex-end; }
+.kakao-pick select, .kakao-pick input { min-width: 200px; }
+tr.excluded-row td { color: var(--muted); }
 
 /* ---------- 인쇄: 선택한 패널만 */
 @media print {

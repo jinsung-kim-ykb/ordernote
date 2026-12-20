@@ -58,6 +58,10 @@ export async function initServer(app) {
     const make = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
     try { const k = "ordernote.client"; let v = sessionStorage.getItem(k); if (!v) { v = make(); sessionStorage.setItem(k, v); } return v; } catch { return make(); }
   })();
+  server.clientId = clientId;
+  // 카카오톡 채널로 받은 주문(가져오기·발신자 지정·수신 설정). 없어도 나머지는 그대로 동작한다.
+  try { const { createInbound } = await import("./inbound-ui.js"); server.inbound = createInbound(app, server); }
+  catch { server.inbound = null; }
   const safeStorage = (() => { try { localStorage.getItem("x"); return localStorage; } catch { return null; } })();
   // 마지막으로 연 유통사(이름·역할). 인터넷이 끊긴 채로 열었을 때 임시 저장을 찾는 데 쓴다. 비밀값은 없다.
   const LAST_KEY = "ordernote.cloud.last";
@@ -190,6 +194,7 @@ export async function initServer(app) {
     renderLock();                                  // 다른 창이 편집 중이면 읽기 전용으로 연다
     if (!r.ws.settings.onboarded) showOnboard();
     else await app.openWorkspace(r.ws);
+    server.inbound?.start().catch(() => { /* 받은 주문 확인 실패가 화면을 막지 않게 */ });
   }
 
   // ------------------------------------------------------------ 시작 화면(서버 작업공간이 비어 있을 때) · 기존 데이터 올리기
@@ -236,6 +241,7 @@ export async function initServer(app) {
     server.inApp = false;
     server.me = null;
     if (server.sync) { server.sync.stop(); server.sync = null; }
+    server.inbound?.stop();
     $("#sync-status").hidden = true;
     $("#conflict-banner").hidden = true;
     $("#lock-banner").hidden = true;
