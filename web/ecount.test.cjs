@@ -52,6 +52,10 @@ test("보내기 묶음: 같은 거래처·같은 납품일 = 한 전표, 이카�
   assert.ok(loose.excluded.every((x) => x.why === "client_code"));
   assert.deepStrictEqual(loose.slips.map((s) => [s.date, s.client, s.lines.length]), [["2026-10-18", "가람식당", 8], ["2026-10-19", "가람식당", 2], ["2026-10-18", "모퉁이국밥", 11]]);
   assert.ok(loose.slips.every((s) => s.lines.every((l) => typeof l.qty === "number" && l.qty > 0 && typeof l.note === "string" && l.note.length <= Ecount.MAX_NOTE)));
+  // 화면이 "확정한 뒤에 들어온 줄"을 빼는 데 쓰는 skip: 그 줄은 다른 이유보다 먼저 '확정 전'으로 빠진다
+  const late = Ecount.slips(ON, ws, res, { itemCodeMode: "item", skip: (r) => r.order.거래처 === "가람식당" && r.line.납품일 === "2026-10-19" });
+  assert.deepStrictEqual(late.slips.map((s) => [s.date, s.client, s.lines.length]), [["2026-10-18", "가람식당", 8], ["2026-10-18", "모퉁이국밥", 11]]);
+  assert.deepStrictEqual(late.excluded.filter((x) => x.why === "unconfirmed").map((x) => [x.client, x.date, x.code, x.qty]), [["가람식당", "2026-10-19", "V001", 4], ["가람식당", "2026-10-19", "V003", 2]]);
   // 출하창고가 없으면 알려 준다
   assert.strictEqual(Ecount.slips(ON, (await resultOf(golden.A.workspace)).ws, res).noWarehouse, true);
 });

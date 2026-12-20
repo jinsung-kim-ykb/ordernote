@@ -182,8 +182,9 @@ begin
   select * into c from public.ecount_connections where org_id = v_org for update;
   if not found then
     if p_key_cipher is null then return jsonb_build_object('ok', false, 'reason', 'key_required'); end if;
-    insert into public.ecount_connections (org_id, env, com_code, user_id, key_tail, item_code_mode, updated_by)
-      values (v_org, v_env, v_com, v_uid, coalesce(p_key_tail, ''), v_mode, p_user);
+    -- 순번(seq)은 지금 시각에서 시작한다: 연결을 지웠다가 다시 만들어도 예전 순번과 겹치지 않게(그 사이에 세운 계획이 통과하지 못하게)
+    insert into public.ecount_connections (org_id, env, com_code, user_id, key_tail, item_code_mode, updated_by, seq)
+      values (v_org, v_env, v_com, v_uid, coalesce(p_key_tail, ''), v_mode, p_user, floor(extract(epoch from clock_timestamp()) * 1000)::bigint);
     insert into public.ecount_secrets (org_id, key_cipher) values (v_org, p_key_cipher);
   else
     v_changed := c.com_code <> v_com or c.user_id <> v_uid or c.env <> v_env or p_key_cipher is not null;

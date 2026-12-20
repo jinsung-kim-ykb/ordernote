@@ -58,13 +58,15 @@
   /**
    * "이카운트로 보내기"에 쓸 묶음을 만든다(화면). 정상 줄을 엑셀과 같은 순서로 돌면서, 같은 거래처·같은 납품일을 한 전표로 묶는다.
    *   opts.itemCodeMode : "erp"(기본) | "item"  — 위 itemCodeForApi
+   *   opts.skip(r)      : true 를 돌려주는 줄은 넣지 않는다 — 화면이 "확정한 뒤에 들어온 줄"을 빼는 데 쓴다(확정한 것만 보낸다)
    * 돌려주는 값
    *   slips    : [{ date: "YYYY-MM-DD", client, lines: [{ code: 품목코드, qty: 수량, note: 적요 }] }]   ← 서버로 보내는 모양(이카운트 코드는 서버가 사전에서 찾는다)
-   *   excluded : [{ client, date, why: "client_code" | "item_code", code, name, qty, raw }]            ← 이카운트 코드가 없어 보내지 않는 줄
+   *   excluded : [{ client, date, why: "unconfirmed" | "client_code" | "item_code", code, name, qty, raw }]   ← 보내지 않는 줄과 그 이유
    *   noWarehouse : 출하창고 코드가 비어 있는가(비어 있으면 보내지 않는다)
    */
   function slips(ON, ws, res, opts) {
     const mode = opts && opts.itemCodeMode === "item" ? "item" : "erp";
+    const skip = opts && typeof opts.skip === "function" ? opts.skip : null;
     const bySlip = new Map();
     const excluded = [];
     for (const [client, rs] of ON.groupBy(okLines(res), (r) => r.order.거래처)) {
@@ -72,6 +74,7 @@
       for (const r of rs) {
         const date = r.line.납품일 || res.mainDate;
         const info = { client, date, code: r.item.품목코드, name: r.item.품목명, qty: r.수량, raw: ON.rawText(r) };
+        if (skip && skip(r)) { excluded.push({ ...info, why: "unconfirmed" }); continue; }
         if (!c || !c.ERP코드) { excluded.push({ ...info, why: "client_code" }); continue; }
         if (!itemCodeForApi(r.item, mode)) { excluded.push({ ...info, why: "item_code" }); continue; }
         const key = `${date}|${client}`;

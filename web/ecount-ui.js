@@ -111,15 +111,17 @@ export function createEcountUi(app, server) {
   /** 이카운트 코드가 없어 빠지는 줄(화면이 계산한 것): 거래처코드가 없는 거래처, 이카운트 품목코드가 없는 품목. */
   function excludedHtml(excluded) {
     if (!excluded.length) return "";
-    const byClient = new Map(), items = [];
+    const byClient = new Map(), items = [], late = [];
     for (const x of excluded) {
-      if (x.why === "client_code") byClient.set(x.client, (byClient.get(x.client) || 0) + 1);
+      if (x.why === "unconfirmed") late.push(x);
+      else if (x.why === "client_code") byClient.set(x.client, (byClient.get(x.client) || 0) + 1);
       else items.push(x);
     }
     const parts = [];
+    if (late.length) parts.push(`<li><strong>확정한 뒤에 들어온 줄 ${esc(late.length)}개</strong> — ${late.slice(0, 12).map((x) => `${esc(x.client)}: ${esc(x.name)} ${esc(ON.fmtNum(x.qty))}`).join(", ")}${late.length > 12 ? ` 외 ${esc(late.length - 12)}줄` : ""}. 납품분을 다시 확정하면 보낼 수 있습니다(확정한 것만 보냅니다).</li>`);
     if (byClient.size) parts.push(`<li><strong>이카운트 거래처코드가 없는 거래처 ${esc(byClient.size)}곳</strong> — ${[...byClient].map(([c, n]) => `${esc(c)} <span class="muted">(${esc(n)}줄)</span>`).join(", ")}. 거래처 화면에서 거래처코드를 넣으면 보낼 수 있습니다.</li>`);
     if (items.length) parts.push(`<li><strong>이카운트 품목코드가 없는 품목 ${esc(items.length)}줄</strong> — ${items.slice(0, 12).map((x) => `${esc(x.client)}: ${esc(x.name)} ${esc(ON.fmtNum(x.qty))}`).join(", ")}${items.length > 12 ? ` 외 ${esc(items.length - 12)}줄` : ""}. 품목 사전의 "이카운트 코드" 칸에 넣으면 보낼 수 있습니다.</li>`);
-    return `<div class="ec-excluded" id="ec-excluded"><strong>보내지 않는 줄 ${esc(excluded.length)}개</strong> (이카운트 코드가 없어 추측으로 채우지 않습니다. 엑셀에는 들어갑니다)<ul>${parts.join("")}</ul></div>`;
+    return `<div class="ec-excluded" id="ec-excluded"><strong>보내지 않는 줄 ${esc(excluded.length)}개</strong> (이카운트 코드가 없는 줄은 추측으로 채우지 않습니다. 엑셀에는 들어갑니다)<ul>${parts.join("")}</ul></div>`;
   }
 
   function slipStatusHtml(s) {
@@ -147,7 +149,8 @@ export function createEcountUi(app, server) {
     $("#ec-env").className = `badge ${env === "prod" ? "add" : "warn"}`;
     const head = `<p class="ec-summary" id="ec-summary"><strong>보낼 거래처 ${esc(t.send_slips)}곳 · 줄 ${esc(t.send_lines)}개</strong>`
       + (t.sent ? ` · 이미 보낸 거래처 ${esc(t.sent)}곳` : "") + (t.changed ? ` · 보낸 뒤 바뀐 거래처 ${esc(t.changed)}곳` : "")
-      + (built.excluded.length ? ` · 이카운트 코드가 없어 빠지는 줄 ${esc(built.excluded.length)}개` : "") + `</p>`
+      + (built.excluded.some((x) => x.why !== "unconfirmed") ? ` · 이카운트 코드가 없어 빠지는 줄 ${esc(built.excluded.filter((x) => x.why !== "unconfirmed").length)}개` : "")
+      + (built.excluded.some((x) => x.why === "unconfirmed") ? ` · 확정한 뒤에 들어온 줄 ${esc(built.excluded.filter((x) => x.why === "unconfirmed").length)}개(다시 확정하면 보냄)` : "") + `</p>`
       + `<p class="hint" style="margin:0">${env === "prod" ? "<strong>실서버입니다 — 보내면 실제 장부에 전표가 생깁니다.</strong>" : "테스트 서버로 보냅니다."} 같은 거래처·같은 납품일이 한 전표입니다. 단가·금액은 넣지 않습니다.</p>`;
     const warn = built.noWarehouse ? `<p class="banner warn" id="ec-nowarehouse">출하창고 코드가 없어 보낼 수 없습니다. 설정 → 이카운트 업로드에서 출하창고 코드를 넣어 주세요.</p>` : "";
     const halt = settings.halted ? `<p class="banner warn" id="ec-halted">${esc(REASONS.halted)} <button type="button" class="small" data-ec-resume>확인했어요 — 다시 켜기</button></p>` : "";
@@ -190,7 +193,9 @@ export function createEcountUi(app, server) {
       if (server.sync && server.sync.hasPending()) { showError("저장이 아직 서버에 올라가지 않았습니다(오프라인?). 저장된 뒤에 이카운트로 보낼 수 있습니다."); return; }
       settings = await api.ecountSettings();
       if (!settings.connected) return;
-      view = { built: Ecount().slips(ON, state.ws, state.result, { itemCodeMode: settings.item_code_mode }), preview: null, resend: new Set(), results: null };
+      // 확정한 줄만 보낸다: 확정한 뒤에 들어온 줄(화면의 "추가분")은 다시 확정할 때까지 뺀다
+      const confirmed = new Set(state.ws.session.confirmedKeys || []);
+      view = { built: Ecount().slips(ON, state.ws, state.result, { itemCodeMode: settings.item_code_mode, skip: (r) => !confirmed.has(r.key) }), preview: null, resend: new Set(), results: null };
       $("#ec-title").textContent = "이카운트로 보내기 — 미리보기";
       $("#ec-body").innerHTML = "";
       if (!dlg().open) dlg().showModal();

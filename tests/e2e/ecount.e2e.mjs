@@ -216,6 +216,14 @@ test("일부 실패: 실패 사유가 보이고, 실패한 거래처만 엑셀�
   // 가람식당에 추가 주문이 들어왔다 → 다시 읽고 다시 확정
   await pc.click('#nav button[data-view="inbox"]');
   await pc.fill("#orders", ORDERS + order("가람식당", "22:30", "대파 4단 추가요"));
+  await pc.click("#run");
+  await waitText(pc, "#progress", /다 읽었어요/);
+  // 다시 확정하기 전: 확정한 뒤에 들어온 줄은 보내지 않는다(확정한 것만 보낸다)
+  await openPreview();
+  assert.match(await text(pc, "#ec-summary"), /확정한 뒤에 들어온 줄 1개\(다시 확정하면 보냄\)/);
+  assert.match(await text(pc, "#ec-excluded"), /확정한 뒤에 들어온 줄 1개 — 가람식당: 대파 4/);
+  assert.deepEqual((await rowsOf(pc)).map((r) => [r[0], r[1]]), [["가람식당", "sent"], ["모퉁이국밥", "sent"], ["온달고깃집", "new"]]);
+  await closeDialog();
   await readAndConfirm();
   fake.mode.save = "partial";
   await openPreview();

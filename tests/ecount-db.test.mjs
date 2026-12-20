@@ -80,7 +80,8 @@ test("격리: 유통사 2 는 유통사 1 의 연결을 쓰거나 볼 수 없다
   assert.deepEqual(svc("ecount_begin_send", { p_user: B, p_seq: 0, p_slips: [slip("가람식당")] }), { ok: false, reason: "not_connected" });
   assert.deepEqual(svc("ecount_context", { p_user: C }), { ok: false, reason: "no_org" });
   const ctxA = svc("ecount_context", { p_user: A2 });
-  assert.deepEqual([ctxA.org_id, ctxA.role, ctxA.name, ctxA.connection.key_cipher, ctxA.connection.session_cipher, ctxA.connection.seq, ctxA.connection.busy], [org1, "member", "이담당", CIPHER_A, null, 0, false]);
+  assert.deepEqual([ctxA.org_id, ctxA.role, ctxA.name, ctxA.connection.key_cipher, ctxA.connection.session_cipher, ctxA.connection.busy], [org1, "member", "이담당", CIPHER_A, null, false]);
+  assert.ok(Number.isSafeInteger(ctxA.connection.seq) && ctxA.connection.seq > 1e12, "순번은 지금 시각에서 시작한다(연결을 다시 만들어도 예전 순번과 겹치지 않게)");
   // 유통사 2 가 자기 연결을 만들어도 서로 섞이지 않는다
   assert.equal(save(B, { p_com_code: "700002", p_key_cipher: CIPHER_B, p_key_tail: "zz99", p_env: "prod" }).ok, true);
   assert.deepEqual([svc("ecount_context", { p_user: A }).connection.com_code, svc("ecount_context", { p_user: B }).connection.com_code], ["600001", "700002"]);
@@ -212,7 +213,8 @@ test("전송 이력: 자기 유통사 것만, 최근 것부터. 누가 언제 �
 
 test("연결을 지우면 인증키도 지워진다(대표만). 유통사를 지우면 전송 기록·호출 기록도 지워진다", () => {
   expectPgError(() => db.rpc(A2, "ecount_disconnect"), "owner_only");
-  const b = svc("ecount_begin_send", { p_user: A, p_seq: seq(A), p_slips: [slip("온달고깃집")], p_gap_seconds: 0 });     // 보내는 중에 연결을 지운 경우
+  const oldSeq = seq(A);
+  const b = svc("ecount_begin_send", { p_user: A, p_seq: oldSeq, p_slips: [slip("온달고깃집")], p_gap_seconds: 0 });     // 보내는 중에 연결을 지운 경우
   assert.equal(b.ok, true);
   assert.equal(db.rpc(A, "ecount_disconnect").connected, false);
   assert.deepEqual([count("public.ecount_connections where org_id = :'o'::uuid", { o: org1 }), count("public.ecount_secrets where org_id = :'o'::uuid", { o: org1 })], [0, 0]);
@@ -223,6 +225,8 @@ test("연결을 지우면 인증키도 지워진다(대표만). 유통사를 지
   // 다시 연결하면 예전 기록이 '이미 보낸 것'으로 살아 있다
   assert.equal(save(A).ok, true);
   assert.deepEqual(svc("ecount_context", { p_user: A, p_with_data: true, p_dates: ["2026-12-21"] }).priors.map((p) => [p.client, p.status]), [["가람식당", "sent"], ["솔밭분식", "sent"], ["온달고깃집", "unknown"]]);
+  assert.ok(seq(A) > oldSeq + 1, "다시 만든 연결의 순번은 예전 순번보다 크다");
+  assert.deepEqual(svc("ecount_begin_send", { p_user: A, p_seq: oldSeq + 1, p_slips: [slip("가람식당")], p_gap_seconds: 0 }), { ok: false, reason: "stale" }, "연결을 지우기 전에 세운 계획은 통과하지 못한다");
   db.rpc(A, "delete_org", { p_confirm: "새벽들유통" });
   for (const t of ["ecount_connections", "ecount_secrets", "ecount_slips", "ecount_calls"]) assert.equal(count(`public.${t} where org_id = :'o'::uuid`, { o: org1 }), 0, t);
   assert.equal(count("public.ecount_connections"), 1, "다른 유통사의 연결은 그대로");
