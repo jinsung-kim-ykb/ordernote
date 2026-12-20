@@ -8,6 +8,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import { createTestDb, expectPgError } from "./lib/pg.mjs";
+import { handleKakaoIn, REPLY } from "../supabase/functions/_shared/kakao-in-core.mjs";
+import { kakaoBody, replyText } from "./lib/kakao.mjs";
 
 const db = createTestDb();
 test.after(() => db.drop());
@@ -269,6 +271,47 @@ test("보관 기간(90일)이 지난 원문은 지워진다", () => {
   assert.equal(count("public.kakao_messages where org_id = :'o'::uuid", { o: org2 }), 0);
   assert.equal(count("public.kakao_messages where body = '89일 된 주문'"), 1, "기간이 안 지난 것은 남는다");
   assert.notEqual(count("public.kakao_senders where org_id = :'o'::uuid", { o: org2 }), 0, "발신자 지정은 남는다");
+});
+
+test("가짜 카카오 요청 → 수신 함수 알맹이 → 진짜 DB 함수: 올바른 토큰만 저장되고 답장이 온다", async () => {
+  // 서버 함수(index.ts)가 하는 것과 같이 DB 함수 kakao_receive 를 service_role 로 부른다
+  const adapter = { receive: async (a) => db.rpcService("kakao_receive", {
+    p_token_hash: a.tokenHash, p_sender_key: a.senderKey, p_text: a.text, p_kind: a.kind,
+    p_plusfriend_key: a.plusfriendKey, p_is_friend: a.isFriend, p_rate_per_min: a.ratePerMin }) };
+  const logs = [];
+  const post = (token, body) => handleKakaoIn({ method: "POST", pathname: `/functions/v1/kakao-in/${token}`, rawBody: typeof body === "string" ? body : JSON.stringify(body), db: adapter, log: (c) => logs.push(c) });
+  const stored = () => count("public.kakao_messages where org_id = :'o'::uuid", { o: org2 });
+  db.admin("update public.kakao_channels set rate_window = null, rate_count = 0");
+  const n0 = stored();
+  // 올바른 토큰: 저장되고, 그 유통사가 정한 접수 답장이 온다
+  const ok = await post(token2, kakaoBody({ user: "kakao-user-hanbit-1", text: "배추 3포기\n무 2개" }));
+  assert.deepEqual([ok.status, ok.stored, replyText(ok.body)], [200, true, "한빛입니다."]);
+  assert.equal(stored(), n0 + 1);
+  const p = db.rpc(B, "kakao_pending");
+  assert.deepEqual([p.messages.at(-1).body, p.messages.at(-1).kind], ["배추 3포기\n무 2개", "text"]);
+  assert.equal(db.admin("select sender_key || '/' || plusfriend_key || '/' || is_friend from public.kakao_senders where id = :'s'::bigint", { s: p.messages.at(-1).sender_id }), "kakao-user-hanbit-1/pf-kakao-user-hanbit-1/true");
+  // 같은 요청을 두 번 보내도 한 번만 저장된다
+  const again = await post(token2, kakaoBody({ user: "kakao-user-hanbit-1", text: "배추 3포기\n무 2개" }));
+  assert.deepEqual([again.status, again.stored, replyText(again.body)], [200, false, "한빛입니다."]);
+  assert.equal(stored(), n0 + 1);
+  // 모르는 토큰 · 꺼진 유통사 · 형식 오류는 저장되지 않는다
+  const unknown = await post("0".repeat(64), kakaoBody({ user: "kakao-user-hanbit-2" }));
+  assert.deepEqual([unknown.status, unknown.stored, replyText(unknown.body)], [200, false, REPLY.failed]);
+  db.rpc(B, "kakao_update_settings", { p_enabled: false });
+  const off = await post(token2, kakaoBody({ user: "kakao-user-hanbit-2" }));
+  assert.deepEqual([off.status, off.stored, replyText(off.body)], [200, false, REPLY.failed]);
+  db.rpc(B, "kakao_update_settings", { p_enabled: true });
+  assert.deepEqual(await post(token2, "{ 깨진 JSON"), { status: 400, body: { error: "invalid_input" }, stored: false });
+  assert.deepEqual(await post(token2, { userRequest: { utterance: "발신자가 없는 요청" } }), { status: 400, body: { error: "invalid_input" }, stored: false });
+  const long = await post(token2, kakaoBody({ user: "kakao-user-hanbit-2", text: "가".repeat(4001) }));
+  assert.deepEqual([long.stored, replyText(long.body)], [false, REPLY.tooLong]);
+  assert.equal(stored(), n0 + 1);
+  assert.equal(count("public.kakao_senders where sender_key = 'kakao-user-hanbit-2'"), 0, "거절된 요청의 발신자는 남지 않는다");
+  assert.deepEqual(logs, ["unknown_token", "disabled", "too_long"]);
+  // 4000자는 받는다(DB 의 길이 제한과 함수의 제한이 같다) · 사진(글 없음)은 kind = photo
+  assert.equal((await post(token2, kakaoBody({ user: "kakao-user-hanbit-2", text: "가".repeat(4000) }))).stored, true);
+  assert.equal((await post(token2, kakaoBody({ user: "kakao-user-hanbit-2", utterance: "" }))).stored, true);
+  assert.equal(db.admin("select kind from public.kakao_messages where org_id = :'o'::uuid order by id desc limit 1", { o: org2 }), "photo");
 });
 
 test("유통사를 지우면 수신 설정·발신자·받은 메시지도 함께 지워진다", () => {
