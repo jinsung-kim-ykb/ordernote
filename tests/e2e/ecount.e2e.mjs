@@ -315,6 +315,38 @@ test("오류가 이어지면 멈추고 알린다. 사람이 '다시 켜기'를 �
   await closeDialog();
 });
 
+test("줄이 많아 나눠 보낼 때: 저장 호출 한 번에 들어가는 만큼씩 묶어, 호출 간격을 기다렸다가 이어서 보낸다", async () => {
+  // 화면의 "한 번에 300줄"을 1줄로 바꿔서(이 테스트에서만) 묶음이 둘로 나뉘게 한다
+  const rewrite = async (route) => {
+    const res = await route.fetch();
+    const body = (await res.text()).replace("const MAX_SEND_LINES = 300;", "const MAX_SEND_LINES = 1;");
+    assert.ok(body.includes("const MAX_SEND_LINES = 1;"));
+    await route.fulfill({ response: res, body });
+  };
+  await pc.route("**/web/ecount-ui.js", rewrite);
+  await pc.reload();
+  await visible(pc, "#results");
+  await pc.fill("#orders", ORDERS + order("가람식당", "22:30", "대파 4단 추가요") + order("모퉁이국밥", "23:10", "대파 7단 추가") + order("온달고깃집", "23:30", "대파 13단")
+    + order("가람식당", "23:40", "양파 3망") + order("모퉁이국밥", "23:45", "대파 9단"));
+  await readAndConfirm();
+  if (!deno) sb.ecount.env.ORDERNOTE_ECOUNT_SAVE_GAP_S = "2";       // (Deno 로 띄운 함수는 환경변수가 시작할 때 정해져 간격 0 그대로다)
+  const saves = fake.counts().save, n = fake.slips.length;
+  await openPreview();
+  assert.deepEqual((await rowsOf(pc)).filter((r) => r[1] !== "sent").map((r) => [r[0], r[1]]), [["가람식당", "added"], ["모퉁이국밥", "added"]]);
+  await pc.click("#ec-go");
+  if (!deno) await waitText(pc, "#ec-progress", /2\/2 묶음 이카운트 호출 간격 때문에 \d+초 기다리는 중/);
+  await visible(pc, "#ec-result-summary");
+  assert.match(await text(pc, "#ec-result-summary"), /^보냄 2곳$/);
+  const calls = fake.calls.filter((c) => c.kind === "save").slice(-2);
+  assert.deepEqual([fake.counts().save - saves, fake.slips.length - n, calls.map((c) => c.body.SaleList.length)], [2, 2, [1, 1]], "저장 호출 두 번에 한 전표씩");
+  if (!deno) assert.ok(calls[1].at - calls[0].at >= 1900, `두 호출 사이에 간격을 지켰다: ${calls[1].at - calls[0].at}ms`);
+  await closeDialog();
+  sb.ecount.env.ORDERNOTE_ECOUNT_SAVE_GAP_S = "0";
+  await pc.unroute("**/web/ecount-ui.js", rewrite);
+  await pc.reload();
+  await visible(pc, "#ecount-send");
+});
+
 test("직원: 연결 설정은 보이지 않고(대표만), 편집 중이 아니면 보내기 버튼이 없다. '테스트 서버' 표시는 보인다", async () => {
   const owner = admin("select id from auth.users where email = 'owner@ecount.test'");
   const code = sb.db.rpc(owner, "create_invite").code;
