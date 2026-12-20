@@ -216,7 +216,7 @@ function showView(name) {
   showError("");
   if (name === "items") renderItems();
   if (name === "clients") renderClients();
-  if (name === "history") renderHistory();
+  if (name === "history") { renderHistory(); state.server?.inbound?.renderUsage?.(); }   // 서버 모드: 오늘 AI 사용량(호출 수·상한)
   if (name === "settings") renderSettings();
   if (name === "inbox") { renderEngineLine(); state.server?.inbound?.refresh(); }   // 서버 모드: 카카오 채널로 받은 주문 건수 확인
   renderBanners();
@@ -1529,6 +1529,8 @@ const serverHooks = {
   applyRemote, saveFile, setReadOnly,
   // 받은 주문 가져오기(web/inbound-ui.js)가 붙여넣기와 같은 경로를 타기 위해 쓴다
   parseInput: () => parseInput(), process: (opts) => process(opts), effectiveEngine: () => effectiveEngine(),
+  // 서버가 이미 읽어 둔 결과를 AI 캐시(session.extracted)에 넣을 때 쓰는 이름 — 캐시 키에 들어간다
+  aiEngineName: () => aiEngineName(),
 };
 
 /** 오늘 작업을 다른 창이 편집 중이면 주문 처리 화면을 읽기 전용으로 바꾼다(보기·내려받기는 그대로). */

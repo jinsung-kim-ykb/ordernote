@@ -139,6 +139,22 @@
       kakaoBlockSender: (senderId, blocked) => rpc("kakao_block_sender", { p_sender: senderId, p_blocked: blocked !== false }),
       kakaoForgetSender: (senderId) => rpc("kakao_forget_sender", { p_sender: senderId }),
       kakaoSenders: () => rpc("kakao_senders"),
+      // 서버 자동 처리(3단계). 서버가 받은 글을 이미 읽어 둔 결과를 보고 가져온다. 처리 자체는 서버 함수가 한다.
+      autoStatus: () => rpc("auto_status"),
+      autoResults: (limit) => rpc("auto_results", { p_limit: limit || 500 }),
+      autoRetry: () => rpc("auto_retry"),
+      autoSkipFailed: () => rpc("auto_skip_failed"),
+      aiUsageSummary: () => rpc("ai_usage_summary"),
+      /** 받아 둔 글을 지금 처리하라고 서버 함수(auto-process)를 깨운다. 본문은 보내지 않는다 — 무엇을 어떻게 처리할지는 서버가 정한다. */
+      async autoRun() {
+        let res;
+        try { res = await sb.functions.invoke("auto-process", { body: {} }); }
+        catch (e) { throw new CloudError("network", String((e && e.message) || e), { network: true }); }
+        if (!res.error) return res.data;
+        const ctx = res.error.context;
+        if (ctx && typeof ctx.status === "number") throw new CloudError(ctx.status === 401 ? "unauthorized" : ctx.status === 404 ? "not_found" : "server_error", "auto-process", { status: ctx.status });
+        throw new CloudError("network", String(res.error.message || ""), { network: true });
+      },
       /** AI 해석(서버 함수 extract). 주문 원문·거래처·날짜만 보낸다 — 프롬프트는 서버가 만든다. 키는 서버에만 있다. */
       async extract(payload) {
         let res;

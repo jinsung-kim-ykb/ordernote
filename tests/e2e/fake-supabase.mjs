@@ -180,7 +180,14 @@ export async function startFakeSupabase({ port = 0, autoconfirm = true, publisha
       if (token && state.auto.enabled) setImmediate(async () => { try { await runAutoHere({ tokenHash: await sha256Hex(token) }); } catch { state.auto.logs.push("auto_failed"); } });
       return;
     }
-    // 자동 처리 함수(auto-process): 로그인한 사용자의 유통사 글을 지금 처리한다. 알맹이를 이 서버 안에서 그대로 돌린다.
+    // 자동 처리 함수(auto-process): 로그인한 사용자의 유통사 글을 지금 처리한다. Deno 로 띄운 진짜 함수가 있으면 그쪽으로 넘기고,
+    // 없으면 알맹이를 이 서버 안에서 그대로 돌린다.
+    if (name === "auto-process" && state.autoProcessUrl) {
+      const headers = { ...req.headers }; delete headers.host; delete headers["content-length"];
+      const r = await fetch(state.autoProcessUrl + "/", { method: req.method, headers, body: ["GET", "HEAD"].includes(req.method) ? undefined : raw });
+      const h = {}; r.headers.forEach((v, k) => { if (!["content-encoding", "transfer-encoding", "content-length"].includes(k)) h[k] = v; });
+      res.writeHead(r.status, h); return res.end(Buffer.from(await r.arrayBuffer()));
+    }
     if (name === "auto-process") {
       if (req.method !== "POST") return send(res, 405, { error: "method_not_allowed" });
       const claims = verifyJwt((req.headers.authorization || "").replace(/^Bearer\s+/i, ""));
@@ -257,6 +264,8 @@ export async function startFakeSupabase({ port = 0, autoconfirm = true, publisha
     /** 카카오 수신 함수(kakao-in)를 Deno 로 따로 띄웠을 때 그 주소. 안 주면 함수의 알맹이를 이 서버 안에서 돌린다. */
     setKakaoInUrl(u) { state.kakaoInUrl = u; },
     kakaoLogs: state.kakaoLogs,
+    /** 자동 처리 함수(auto-process)를 Deno 로 따로 띄웠을 때 그 주소. 안 주면 함수의 알맹이를 이 서버 안에서 돌린다. */
+    setAutoProcessUrl(u) { state.autoProcessUrl = u; },
     /** 서버 자동 처리(3단계) 설정과 기록. auto.enabled = false 면 2단계처럼 쌓아 두기만 한다. auto.interpreter 에 AI 해석기를 넣는다. */
     auto: state.auto,
     autoDb,

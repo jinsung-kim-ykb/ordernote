@@ -35,6 +35,7 @@ if node -e "require('playwright')" >/dev/null 2>&1; then
   if [ "$have_db" = 1 ]; then
     run node --test tests/e2e/app.e2e.mjs
     run node --test tests/e2e/kakao.e2e.mjs
+    run node --test tests/e2e/auto.e2e.mjs
   else skip "서버 모드 화면 테스트 (PostgreSQL 필요)"; fi
 else
   skip "화면 테스트 (Playwright 없음 — npm install --no-save playwright && npx playwright install chromium)"
