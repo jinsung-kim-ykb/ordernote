@@ -22,6 +22,7 @@ run node --test tests/kakao-in.test.mjs
 run node --test tests/ai-tools.test.mjs
 run node --test tests/eval-ai.test.mjs
 run node --test tests/ecount-api.test.mjs
+run node --test tests/ecount-core.test.mjs
 
 have_db=0
 if command -v psql >/dev/null 2>&1 && psql "${TEST_DATABASE_URL:-postgresql://ordernote_test:test@127.0.0.1:5432/postgres}" -Atc "select 1" >/dev/null 2>&1; then have_db=1; fi
@@ -31,6 +32,7 @@ if [ "$have_db" = 1 ]; then
   run node --test tests/auto-db.test.mjs
   run node --test tests/ai-auto-db.test.mjs
   run node --test tests/ecount-db.test.mjs
+  run node --test tests/ecount-send-db.test.mjs
 else skip "DB 테스트 (PostgreSQL 에 접속할 수 없음 — TEST_DATABASE_URL 을 지정하세요)"; fi
 
 if node -e "require('playwright')" >/dev/null 2>&1; then
