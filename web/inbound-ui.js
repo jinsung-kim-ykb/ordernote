@@ -143,7 +143,8 @@ export function createInbound(app, server) {
 
   function renderFootNote() {
     const el = $("#foot-note");
-    if (el && info.enabled) el.textContent = "카카오톡 채널 수신 켜짐 · 붙여넣기도 그대로 · ERP 직접 연동 없음(엑셀 업로드)";
+    const ec = server.ecount && server.ecount.connectedEnv ? server.ecount.connectedEnv() : null;      // 4단계: 이카운트를 연결했으면 그렇게 적는다
+    if (el && info.enabled) el.textContent = `카카오톡 채널 수신 켜짐 · 붙여넣기도 그대로 · ${ec ? `이카운트 직접 입력 연결됨(${ec === "prod" ? "실서버" : "테스트 서버"})` : "ERP 직접 연동 없음(엑셀 업로드)"}`;
   }
 
   /** 오늘 작업에 넣은 글이 서버에 저장됐는지: 올릴 것이 남아 있지 않고, 내가 편집자이고, 넣은 글이 오늘 작업에 그대로 있다. */

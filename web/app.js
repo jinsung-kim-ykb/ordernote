@@ -217,7 +217,7 @@ function showView(name) {
   showError("");
   if (name === "items") renderItems();
   if (name === "clients") renderClients();
-  if (name === "history") { renderHistory(); state.server?.inbound?.renderUsage?.(); }   // 서버 모드: 오늘 AI 사용량(호출 수·상한)
+  if (name === "history") { renderHistory(); state.server?.inbound?.renderUsage?.(); state.server?.ecount?.renderHistory(); }   // 서버 모드: 오늘 AI 사용량(호출 수·상한), 이카운트 전송 이력
   if (name === "settings") renderSettings();
   if (name === "inbox") { renderEngineLine(); state.server?.inbound?.refresh(); }   // 서버 모드: 카카오 채널로 받은 주문 건수 확인
   renderBanners();
@@ -503,6 +503,7 @@ function render(res) {
   renderConfirm(res, confs);
   renderPicking(res);
   renderDetail(res);
+  state.server?.ecount?.render();              // 서버 모드: 확정한 뒤에만 "이카운트로 보내기"가 보인다(web/ecount-ui.js)
 }
 
 function table(headers, rows, rowClass = () => "", stack = false) {
@@ -1178,6 +1179,7 @@ function renderSettings() {
   renderBackupStatus();
   state.server?.renderAccount();
   state.server?.inbound?.renderSettings();     // 서버 모드: 카카오톡 채널 수신 설정(web/inbound-ui.js)
+  state.server?.ecount?.renderSettings();      // 서버 모드: 이카운트 연결 설정(web/ecount-ui.js)
 }
 
 function renderTemplateSettings() {
@@ -1516,6 +1518,8 @@ const serverHooks = {
   $, $$, esc, state, CONFIG, Store, ON, showView, showError, renderChrome,
   openLocal, openWorkspace, closeWorkspace, flushSave, startWorkspace,
   applyRemote, saveFile, setReadOnly,
+  // 이카운트로 보내기(web/ecount-ui.js)에서 실패한 거래처만 엑셀로 넘길 때 쓴다
+  downloadErp: (clients, btn) => downloadErp(clients, btn),
   // 받은 주문 가져오기(web/inbound-ui.js)가 붙여넣기와 같은 경로를 타기 위해 쓴다
   parseInput: () => parseInput(), process: (opts) => process(opts), effectiveEngine: () => effectiveEngine(),
   // 서버가 이미 읽어 둔 결과를 AI 캐시(session.extracted)에 넣을 때 쓰는 이름 — 캐시 키에 들어간다
@@ -1531,6 +1535,7 @@ function setReadOnly(flag) {
   $("#delivery-date").disabled = state.readOnly;
   if (state.readOnly && $("#resolve-dialog").open) $("#resolve-dialog").close();
   state.server?.inbound?.render();             // 읽기 전용이면 받은 주문 가져오기를 막는다
+  state.server?.ecount?.render();              // 읽기 전용이면 이카운트로 보내기도 막는다
   if (changed && state.ws && !GATE_VIEWS.includes(state.view)) { parseInput(); if (state.result) render(state.result); }
 }
 
