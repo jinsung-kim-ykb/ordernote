@@ -413,6 +413,7 @@ async function process(opts = {}) {
     const res = await ON.runOrders({
       orders: state.orders, catalog, history, extractor, concurrency: extractor.concurrency,
       cache: state.readOnly ? { ...ws.session.extracted } : ws.session.extracted, resolutions: ws.session.resolutions,
+      noDeliveryDays: ws.settings.noDeliveryDays,
       onProgress: (done, total) => { $("#progress").textContent = `읽는 중 ${done}/${total}건`; },
     });
     state.result = res;

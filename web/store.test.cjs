@@ -330,20 +330,75 @@ function memStorage() {
     assert.strictEqual(day("2027-03-03", withBase), "2027-03-03", "기본 납품일이 있으면 그 날짜가 기준");
     assert.strictEqual(day("2026-10-19", withBase), null);
     assert.strictEqual(day("2026-10-19"), "2026-10-19", "주문을 안 넘기면 형식만 본다");
-    // '모레' 주문은 기본 납품일 +1일. 시계를 몇 년 뒤로 돌려도 같다
+    // '모레' 주문은 말 그대로 수신일 +2일 — 기본 납품일(화면의 납품일 입력란)이 며칠이든 수신일 기준. 시계를 몇 년 뒤로 돌려도 같다
+    // 2026-10-17 은 토요일: 10/18(일) · 10/19(월) · 10/20(화)
     const realNow = Date.now;
     try {
       for (const fake of [realNow(), Date.UTC(2026, 9, 17, 12), Date.UTC(2031, 0, 1)]) {
         Date.now = () => fake;
-        const run = async (text, base) => (await ON.runOrders({ orders: Kakao.toOrders(Kakao.parseMessages(text).messages, { deliveryDate: base }), catalog: new ON.Catalog(ws.items), history: {}, extractor: new ON.RuleExtractor(new ON.Catalog(ws.items), {}) }));
+        const cat = new ON.Catalog(ws.items);
+        const run = async (text, base, more = {}) => (await ON.runOrders({ orders: Kakao.toOrders(Kakao.parseMessages(text).messages, { deliveryDate: base }), catalog: cat, history: {}, extractor: new ON.RuleExtractor(cat, more.history || {}), ...more }));
+        const view = (res) => res.resolved.map((x) => [x.line.납품일, x.status]);
         const two = "[가람식당] [2026-10-17 20:00]\n대파 2단\n---\n[달빛포차] [2026-10-17 20:05]\n모레 아침에 양파 1망 주세요\n---\n";
         let res = await run(two);
-        assert.deepStrictEqual(res.resolved.map((x) => x.line.납품일), ["2026-10-18", "2026-10-19"], "모레 = 수신일 +2일");
+        assert.deepStrictEqual(view(res), [["2026-10-18", "정상"], ["2026-10-19", "정상"]], "기본 납품일이 없으면: 수신일 +1일 / 모레 = 수신일 +2일");
+
+        // 토요일 저녁 주문, 일요일 휴무라 기본 납품일이 월요일: '모레'도 월요일(수신일 +2일)이지 화요일이 아니다
+        res = await run(two, "2026-10-19", { noDeliveryDays: [0] });
+        assert.deepStrictEqual(view(res), [["2026-10-19", "정상"], ["2026-10-19", "정상"]], "모레 = 수신일 +2일 (기본 납품일 +1일 아님)");
+
+        // 기본 납품일이 수신일 +2일보다 뒤(리드타임 3일): 날짜는 수신일 +2일 그대로 두고 그 줄만 확인필요
         res = await run(two, "2026-10-20");
-        assert.deepStrictEqual(res.resolved.map((x) => x.line.납품일), ["2026-10-20", "2026-10-21"], "모레 = 기본 납품일 +1일");
+        assert.deepStrictEqual(view(res), [["2026-10-20", "정상"], ["2026-10-19", "확인필요"]]);
+        assert.strictEqual(res.resolved[1].사유, "'모레' 납품일 10/19(월): 기본 납품일 10/20(화)보다 이름 — 납품일 확인");
+        assert.ok(res.resolved[1].item && res.resolved[1].수량 === 1, "품목·수량은 읽은 그대로 남는다");
+        assert.deepStrictEqual([res.summary.pendingLines, res.summary.pendingOrders], [1, 1]);
+
+        // '모레'가 배송 없는 요일(월요일 휴무)에 걸리면: 날짜 그대로 + 확인필요. 휴무 요일이 아니면 그냥 들어간다
+        res = await run(two, "2026-10-18", { noDeliveryDays: [1] });
+        assert.deepStrictEqual(view(res), [["2026-10-18", "정상"], ["2026-10-19", "확인필요"]]);
+        assert.strictEqual(res.resolved[1].사유, "'모레' 납품일 10/19(월): 배송 없는 요일 — 납품일 확인");
+        assert.deepStrictEqual(view(await run(two, "2026-10-18", { noDeliveryDays: [0, 2] })), [["2026-10-18", "정상"], ["2026-10-19", "정상"]]);
+        assert.deepStrictEqual(view(await run(two, "2026-10-18")), [["2026-10-18", "정상"], ["2026-10-19", "정상"]], "휴무 요일을 안 넘기면 요일은 보지 않는다");
+        // 두 가지가 다 걸리면 이유를 함께 적는다. '모레'가 아닌 주문은 기본 납품일이 휴무 요일이어도 묻지 않는다(담당자가 정한 날짜)
+        res = await run(two, "2026-10-20", { noDeliveryDays: [1, 2] });
+        assert.deepStrictEqual(view(res), [["2026-10-20", "정상"], ["2026-10-19", "확인필요"]]);
+        assert.strictEqual(res.resolved[1].사유, "'모레' 납품일 10/19(월): 기본 납품일 10/20(화)보다 이름, 배송 없는 요일 — 납품일 확인");
+
+        // 이미 다른 이유로 확인필요인 줄에는 이유를 덧붙인다(앞 이유는 그대로)
+        res = await run("[달빛포차] [2026-10-17 20:05]\n양파 좀 모레 주세요\n---\n", "2026-10-20");
+        assert.deepStrictEqual([res.resolved[0].status, res.resolved[0].사유], ["확인필요", "수량 불명확 · '모레' 납품일 10/19(월): 기본 납품일 10/20(화)보다 이름 — 납품일 확인"]);
+
+        // 담당자가 확인 큐에서 정하면 정상으로 들어가고 날짜는 수신일 +2일 그대로. 담당자가 추가한 줄·직전 주문 복사도 같은 날짜
+        res = await run(two, "2026-10-20");
+        const okey = res.resolved[1].order.key, code = res.resolved[1].item.품목코드;
+        res = await run(two, "2026-10-20", { resolutions: { [res.resolved[1].key]: { code, qty: 1 }, [`${okey}#add-1`]: { code: res.resolved[0].item.품목코드, qty: 3 } } });
+        assert.deepStrictEqual(res.resolved.map((x) => [x.line.납품일, x.status, x.사유]), [["2026-10-20", "정상", res.resolved[0].사유], ["2026-10-19", "정상", "담당자 확인"], ["2026-10-19", "정상", "담당자 추가"]]);
+        res = await run("[달빛포차] [2026-10-17 20:05]\n모레 어제 거 그대로 주세요\n---\n", "2026-10-19", { history: { 달빛포차: { [code]: 2 } } });
+        assert.deepStrictEqual(view(res), [["2026-10-19", "정상"]], "직전 주문 복사도 수신일 +2일");
+
+        // AI 가 읽은 결과도 같은 기준으로 본다(프롬프트의 규칙 = 수신일 +2일)
+        const ai = { name: "AI(가짜)", extract: async (o) => ON.validateExtracted({ lines: [{ 품목명_원문: o.본문.includes("양파") ? "양파" : "대파", 규격: null, 수량: 1, 단위: null, 납품일: ON.deliveryDate(o), 메모: null, 확신도: 0.95 }] }, o) };
+        res = await run(two, "2026-10-20", { extractor: ai, noDeliveryDays: [1] });
+        assert.deepStrictEqual(view(res), [["2026-10-20", "정상"], ["2026-10-19", "확인필요"]]);
+        assert.strictEqual(res.resolved[1].사유, "'모레' 납품일 10/19(월): 기본 납품일 10/20(화)보다 이름, 배송 없는 요일 — 납품일 확인");
+
+        // 며칠 전 대화를 한참 뒤에 붙여넣어 수신일 +2일이 범위 검사(기본 납품일에서 두 달)에 걸리면 날짜가 비고, 그 줄도 묻는다
+        res = await run(two, "2027-03-02");
+        assert.deepStrictEqual(view(res), [["2027-03-02", "정상"], [null, "확인필요"]]);
+        assert.strictEqual(res.resolved[1].사유, "'모레' 주문인데 납품일을 정하지 못함 — 납품일 확인");
+
         assert.strictEqual((await run("[가람식당] [2026-10-17 20:00]\n대파 2단\n양파 1망\n---\n[달빛포차] [2026-10-17 20:05]\n모레 아침에 양파 1망 주세요\n---\n", "2026-10-20")).mainDate, "2026-10-20", "대표 납품일은 줄 날짜에서 나온다");
       }
     } finally { Date.now = realNow; }
+    // 규칙 엔진의 날짜 계산과 AI 프롬프트가 같은 규칙을 말한다
+    const moreh = Kakao.toOrders(Kakao.parseMessages("[달빛포차] [2026-10-17 20:05]\n모레 아침에 양파 1망 주세요\n---\n").messages, { deliveryDate: "2026-10-20" })[0];
+    assert.deepStrictEqual([ON.deliveryDate(moreh), ON.baseDeliveryDate(moreh)], ["2026-10-19", "2026-10-20"]);
+    assert.deepStrictEqual([ON.deliveryDate({ ...moreh, 납품일기본: null }), ON.baseDeliveryDate({ ...moreh, 납품일기본: null })], ["2026-10-19", "2026-10-18"]);
+    assert.strictEqual(ON.deliveryDate({ ...moreh, 본문: "양파 1망 주세요" }), "2026-10-20", "'모레'가 없으면 기본 납품일");
+    assert.strictEqual(ON.deliveryDate({ ...moreh, 수신시각: { ...moreh.수신시각, y: 2026, mo: 12, d: 30 } }), "2027-01-01", "달·해를 넘겨도 수신일 +2일");
+    assert.ok(/'모레'면 수신일\+2일\(.*수신일 기준\)/.test(ON.SYSTEM_PROMPT), "프롬프트: 모레 = 수신일 +2일");
+    assert.ok(ON.llmPrompt(moreh, {}, new ON.Catalog(ws.items)).includes("\n기본 납품일: 2026-10-20\n"), "프롬프트의 기본 납품일은 '모레'로 바뀌지 않은 날짜");
   }
 
   // --- 9. 카톡 내보내기 샘플 = 기본 형식 샘플과 같은 20건
