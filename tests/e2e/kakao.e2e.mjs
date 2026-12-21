@@ -61,6 +61,14 @@ const admin = (sql, vars) => sb.db.admin(sql, vars);
 const stored = () => Number(admin("select count(*) from public.kakao_messages"));
 const waitText = (page, sel, re) => page.waitForFunction(([s, src]) => new RegExp(src).test(document.querySelector(s).textContent), [sel, re.source], { timeout: 15000 });
 const detailRows = (page) => page.locator('[data-panel="detail"] tbody tr').allTextContents().then((rows) => rows.map((t) => t.replace(/\s+/g, " ").trim()));
+/** 조건이 참이 될 때까지 기다린다(서버 쪽 상태처럼 화면에서 기다릴 수 없는 것). */
+async function until(check, what, ms = 15000) {
+  const t0 = Date.now();
+  while (!(await check())) {
+    if (Date.now() - t0 > ms) throw new Error(`시간 초과: ${what}`);
+    await new Promise((r) => setTimeout(r, 250));
+  }
+}
 
 /** 식당(user)이 유통사 채널에 글을 보낸다 = 카카오가 스킬 주소로 보내는 요청. 돌려주는 값: [HTTP 상태, 식당에게 보이는 답]. */
 async function sendToChannel(skillUrl, user, text, extra = {}) {
@@ -301,11 +309,60 @@ test("사진 메시지는 '사진·파일 주문'으로 보이고, 주문이 아
   assert.equal(admin("select count(*) from public.kakao_senders where blocked"), "0");
 });
 
+test("'가져감' 표시가 서버에 닿지 않아도 같은 주문이 두 번 들어오지 않는다 · 새로고침해도, 새 날을 시작해도", async () => {
+  const TAKE = "**/rest/v1/rpc/kakao_take";
+  const untaken = (body) => admin("select count(*) from public.kakao_messages where taken_at is null and body = :'b'", { b: body });
+  // 앞 테스트에서 차단을 푼 광고 발신자의 글이 '받은 주문'에 다시 올라와 있다. 이 테스트는 자기가 보낸 글만 세도록 다시 차단해 둔다
+  admin("update public.kakao_senders set blocked = true where sender_key = 'kakao-user-spam'");
+  await pc1.click('#nav button[data-view="inbox"]');
+  // ① 가져오는 순간 '가져감' 표시가 서버에 닿지 않는다(연결이 끊김) → 오늘 작업에는 들어갔지만 서버에는 표시가 없다
+  await pc1.route(TAKE, (r) => r.abort());
+  assert.deepEqual(await sendToChannel(skillUrl, "kakao-user-garam", "깻잎 2박스"), [200, DEFAULT_REPLY]);
+  await poke(pc1);
+  await visible(pc1, "#kakao-in");
+  await pc1.click("#kakao-in-import");
+  await pc1.waitForFunction(() => document.querySelector("#orders").value.includes("깻잎 2박스"));
+  await hiddenSel(pc1, "#kakao-in");
+  await until(() => /깻잎 2박스/.test(admin("select data->>'ordersText' from public.sessions")), "오늘 작업이 서버에 저장됨");
+  assert.equal(untaken("깻잎 2박스"), "1", "서버에는 아직 '가져감' 표시가 없다");
+  // ② 그대로 새로고침(밀린 표시를 화면이 잊는다): 저장된 오늘 작업에 이미 들어 있는 글이므로 다시 세지 않고 표시를 마저 남긴다
+  await pc1.unroute(TAKE);
+  await pc1.reload();
+  await visible(pc1, "#view-inbox");
+  await until(async () => { await poke(pc1); return untaken("깻잎 2박스") === "0"; }, "새로고침 뒤 '가져감' 표시");
+  await poke(pc1);
+  assert.equal(await pc1.isVisible("#kakao-in"), false, "이미 가져온 주문을 다시 '받은 주문'으로 세지 않는다");
+  assert.equal((await pc1.inputValue("#orders")).split("깻잎 2박스").length, 2, "오늘 작업에 한 번만 들어 있다");
+  // ③ 표시가 밀린 채 새 날을 시작한다: 어제 가져온 주문이 새 날에 '받은 주문'으로 다시 보이면 안 된다
+  await pc1.route(TAKE, (r) => r.abort());
+  assert.deepEqual(await sendToChannel(skillUrl, "kakao-user-garam", "고추 1kg"), [200, DEFAULT_REPLY]);
+  await poke(pc1);
+  await visible(pc1, "#kakao-in");
+  await pc1.click("#kakao-in-import");
+  await pc1.waitForFunction(() => document.querySelector("#orders").value.includes("고추 1kg"));
+  await hiddenSel(pc1, "#kakao-in");
+  assert.equal(untaken("고추 1kg"), "1");
+  await pc1.click("#new-day");
+  await pc1.click("#new-day");
+  await pc1.waitForFunction(() => document.querySelector("#orders").value === "");
+  await poke(pc1);
+  await new Promise((r) => setTimeout(r, 500));
+  assert.equal(await pc1.isVisible("#kakao-in"), false, "표시가 밀려 있는 동안에도 새 날에 다시 세지 않는다");
+  await pc1.unroute(TAKE);
+  await until(async () => { await poke(pc1); return untaken("고추 1kg") === "0"; }, "새 날 시작 뒤 '가져감' 표시");
+  await poke(pc1);
+  assert.equal(await pc1.isVisible("#kakao-in"), false);
+  assert.equal(await pc1.inputValue("#orders"), "", "어제 주문이 새 날의 오늘 작업에 다시 들어오지 않는다");
+  await pc1.click('#nav button[data-view="settings"]');
+  await visible(pc1, "#kakao-owner");
+});
+
 test("주소를 다시 만들면 예전 주소는 바로 못 쓴다 · 다시 열면 주소는 가려져 있다", async () => {
   const oldUrl = skillUrl;
+  const shownBefore = await pc1.inputValue("#kakao-url");     // 앞 테스트에서 새로고침했으므로 가려진 주소(끝 네 글자)가 보인다
   await pc1.click("#kakao-rotate");
   assert.match(await pc1.textContent("#kakao-rotate"), /한 번 더/, "한 번 더 눌러야 한다");
-  assert.equal(await pc1.inputValue("#kakao-url"), oldUrl);
+  assert.equal(await pc1.inputValue("#kakao-url"), shownBefore, "한 번 누르면 아직 바뀌지 않는다");
   await pc1.click("#kakao-rotate");
   await pc1.waitForFunction((old) => /kakao-in\/[0-9a-f]{64}$/.test(document.querySelector("#kakao-url").value) && document.querySelector("#kakao-url").value !== old, oldUrl);
   skillUrl = await pc1.inputValue("#kakao-url");
