@@ -1,0 +1,7 @@
+# Supabase CLI 설정. DB 구조는 supabase/migrations/, 서버 함수는 supabase/functions/ 에 있다.
+# 원격 프로젝트의 로그인(사이트 주소·리다이렉트 주소·이메일 확인) 설정은 대시보드에서 한다 — README "서버 설치" 참고.
+project_id = "ordernote"
+
+# AI 호출 함수: 로그인한 사용자의 JWT 가 있어야만 실행된다(플랫폼이 먼저 검사하고, 함수 안에서 한 번 더 확인한다).
+[functions.extract]
+verify_jwt = true

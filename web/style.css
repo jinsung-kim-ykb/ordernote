@@ -221,6 +221,30 @@ summary { cursor: pointer; padding: 6px 0; }
 td .inline-edit { display: flex; gap: 6px; margin-top: 4px; }
 td .inline-edit input { flex: 1; }
 
+/* ---------- 서버 모드: 로그인·유통사·직원, 저장 상태, 읽기 전용 */
+input[type="email"] { font: inherit; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2); color: var(--text); min-width: 0; max-width: 100%; }
+#auth-form, #org-create-form, #org-join-form { display: grid; gap: 12px; }
+#auth-form { margin-top: 14px; }
+#auth-form label.check, #account-card label.check { display: flex; gap: 8px; align-items: flex-start; font-size: 14px; }
+.auth-links { margin: 14px 0 4px; }
+.org-choice { margin-top: 16px; align-items: start; }
+.card-inner { border: 1px solid var(--border); border-radius: 8px; padding: 14px; }
+.card-inner h3, #account-card h3 { margin: 0; font-size: 15px; }
+#account-card h3 { margin-top: 18px; }
+.onboard .card-inner p { margin: 0; }
+.sync { font-size: 12.5px; color: var(--muted); white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; }
+.sync::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
+.sync[data-state="saving"]::before { background: var(--accent); }
+.sync[data-state="offline"]::before { background: var(--warn-border); }
+.sync[data-state="conflict"]::before, .sync[data-state="error"]::before { background: var(--danger); }
+.sync[data-state="offline"], .sync[data-state="conflict"], .sync[data-state="error"] { color: var(--text); font-weight: 600; }
+.invite-code { font-family: var(--mono); font-size: 15px; letter-spacing: 0.04em; user-select: all; }
+/* 다른 사람이 오늘 작업을 편집 중일 때: 고치는 버튼은 숨기고 보기·내려받기만 남긴다 */
+body.readonly .panel [data-resolve], body.readonly .panel [data-undo], body.readonly .panel [data-add], body.readonly #queue-start,
+body.readonly #confirm-day, body.readonly #new-day, body.readonly #run, body.readonly #load-sample-orders, body.readonly #clear-orders,
+body.readonly #leave-sample { display: none !important; }
+body.readonly #orders { opacity: 0.75; }
+
 /* ---------- 인쇄: 선택한 패널만 */
 @media print {
   body { background: #fff; color: #000; font-size: 12px; }

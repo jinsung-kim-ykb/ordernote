@@ -3,3 +3,13 @@ __pycache__/
 *.pyc
 dist/
 .venv/
+
+# 비밀값·로컬 설정 (절대 커밋하지 않는다)
+.env
+.env.*
+!.env.example
+supabase/functions/.env
+supabase/functions/**/deno.lock
+supabase/.temp/
+supabase/.branches/
+node_modules/

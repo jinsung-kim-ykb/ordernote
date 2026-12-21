@@ -151,6 +151,18 @@
     return { version: VERSION, createdAt: str(ws.createdAt, 40) || null, settings, clientAliases, lastBackupAt: str(ws.lastBackupAt, 40) || null, items, clients, days, session };
   }
 
+  /** 서버 저장용으로 둘로 나눈다: 오래 가는 데이터(품목 사전·거래처·별칭·설정·기록)와 오늘 작업(session).
+   *  이 브라우저만의 값(API 키)은 서버로 보내지 않는다. */
+  function splitWorkspace(ws) {
+    const { session, ...rest } = ws;
+    return { durable: { ...rest, settings: { ...ws.settings, apiKey: "", rememberKey: false } }, session };
+  }
+
+  /** 서버(또는 임시 저장)에서 읽은 두 조각을 하나로 합친다. 남이 저장한 값일 수 있으므로 반드시 migrate 로 다시 만든다. */
+  function joinWorkspace(durable, session) {
+    return migrate({ ...(isObj(durable) ? durable : {}), session: isObj(session) ? session : {} });
+  }
+
   function validDate(s) {
     const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s ?? ""));
     if (!m) return null;
@@ -583,7 +595,7 @@
   }
 
   const api = {
-    KEY, VERSION, blank, blankSession, load, save, migrate, exportJson, importJson,
+    KEY, VERSION, blank, blankSession, load, save, migrate, splitWorkspace, joinWorkspace, exportJson, importJson,
     itemsCsv, importItemsCsv, addItem, removeItem, normalizeItem, findItemByName, learnAlias, forgetAlias, learnConversion,
     clientNameFor, ensureClient, renameClient, history, confirmDay, newDay, loadSample, leaveSample, loadDefaultItems, stats, today, readItemsCsv, validDate,
     TEMPLATE_FIELDS, TEMPLATE_FILE_MAX, guessTemplateMap, templateFromRows, normalizeTemplate, missingClients,

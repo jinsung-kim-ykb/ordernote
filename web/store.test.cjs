@@ -2,6 +2,16 @@
 const fs = require("fs");
 const path = require("path");
 const assert = require("assert");
+
+// 시계를 샘플 데이터의 날짜(2026-10-18 저녁)에 고정한다. core.js 는 오늘에서 두 달 넘게 떨어진 납품일을 오류로 보므로,
+// 고정하지 않으면 달력이 지나가면서(2026-12 중순부터) 이 테스트가 깨진다.
+const RealDate = Date;
+const FIXED_NOW = new RealDate(2026, 9, 18, 21, 0, 0).getTime();
+global.Date = class extends RealDate {
+  constructor(...args) { if (args.length) super(...args); else super(FIXED_NOW); }
+  static now() { return FIXED_NOW; }
+};
+
 const ON = require("./core.js");
 const Store = require("./store.js");
 const Kakao = require("./kakao.js");

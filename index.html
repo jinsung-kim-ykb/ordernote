@@ -19,6 +19,7 @@
         <button type="button" data-view="history">기록</button>
         <button type="button" data-view="settings">설정</button>
       </nav>
+      <span id="sync-status" class="sync" role="status" aria-live="polite" hidden></span>
     </div>
   </header>
 
@@ -31,13 +32,71 @@
       <span id="backup-banner-text"></span>
       <button type="button" class="small" id="backup-now">지금 백업 파일 저장</button>
     </div>
+    <div id="lock-banner" class="banner warn" hidden>
+      <span id="lock-text"></span>
+      <button type="button" class="small" id="lock-take">내가 이어서 하기</button>
+    </div>
+    <div id="conflict-banner" class="banner warn" hidden>
+      <span id="conflict-text"></span>
+      <span class="row">
+        <button type="button" class="small" id="conflict-download">내 변경분 파일로 받기</button>
+        <button type="button" class="small ghost" id="conflict-dismiss">닫기</button>
+      </span>
+    </div>
     <p id="error" class="error" role="alert" hidden></p>
+
+    <!-- ===== 로그인 (서버 설정이 있을 때만) ===== -->
+    <section id="view-auth" class="card onboard" hidden>
+      <h2 id="auth-title">로그인</h2>
+      <p id="auth-msg" class="hint" aria-live="polite"></p>
+      <form id="auth-form" novalidate>
+        <label class="field" id="auth-name-wrap" hidden><span>이름 (같이 쓰는 동료에게 보입니다)</span><input type="text" id="auth-name" autocomplete="name" maxlength="40" placeholder="예: 김담당"></label>
+        <label class="field" id="auth-email-wrap"><span>이메일</span><input type="email" id="auth-email" autocomplete="username" maxlength="200" placeholder="name@example.com"></label>
+        <label class="field" id="auth-pw-wrap"><span id="auth-pw-label">비밀번호</span><input type="password" id="auth-pw" autocomplete="current-password" maxlength="200"></label>
+        <label class="check" id="auth-agree-wrap" hidden><input type="checkbox" id="auth-agree"><span><a href="web/legal/terms.html" target="_blank" rel="noopener">이용약관</a>과 <a href="web/legal/privacy.html" target="_blank" rel="noopener">개인정보처리방침</a>을 읽었고 동의합니다 (필수)</span></label>
+        <div class="actions"><button type="submit" class="primary" id="auth-submit">로그인</button></div>
+      </form>
+      <div class="row auth-links">
+        <button type="button" class="ghost small" id="auth-to-signup">처음이세요? 가입하기</button>
+        <button type="button" class="ghost small" id="auth-to-reset">비밀번호를 잊었어요</button>
+        <button type="button" class="ghost small" id="auth-to-login" hidden>로그인으로 돌아가기</button>
+      </div>
+      <p class="hint">가입하면 유통사를 새로 만들거나, 대표에게 받은 초대 코드로 기존 유통사에 합류합니다. 같은 유통사 사람끼리는 어느 PC에서든 같은 품목 사전·거래처·오늘 작업을 봅니다.</p>
+    </section>
+
+    <!-- ===== 유통사 만들기 / 합류 ===== -->
+    <section id="view-org" class="card onboard" hidden>
+      <h2>유통사 연결</h2>
+      <p class="hint"><strong id="org-email"></strong> 계정으로 로그인했습니다. 아직 소속된 유통사가 없습니다. <button type="button" class="ghost small" id="org-logout">로그아웃</button></p>
+      <label class="field"><span>내 이름 (같이 쓰는 동료에게 보입니다)</span><input type="text" id="org-myname" maxlength="40" autocomplete="name" placeholder="예: 김담당"></label>
+      <div class="grid-2 org-choice">
+        <form id="org-create-form" class="card-inner">
+          <h3>유통사 새로 만들기</h3>
+          <p class="hint">우리 유통사에서 처음 가입하는 분(대표)이 만듭니다. 만든 뒤 설정에서 직원 초대 코드를 만들 수 있습니다.</p>
+          <label class="field"><span>유통사 이름 (확인서에 들어갑니다)</span><input type="text" id="org-name" maxlength="40" autocomplete="organization" placeholder="예: 새벽들유통"></label>
+          <div class="actions"><button type="submit" class="primary" id="org-create">유통사 만들기</button></div>
+        </form>
+        <form id="org-join-form" class="card-inner">
+          <h3>초대 코드로 합류</h3>
+          <p class="hint">대표에게 받은 초대 코드(또는 링크)가 있으면 여기에 넣으세요. 코드는 7일 동안, 한 번만 쓸 수 있습니다.</p>
+          <label class="field"><span>초대 코드</span><input type="text" id="org-code" maxlength="20" autocomplete="off" placeholder="XXXX-XXXX-XXXX" spellcheck="false"></label>
+          <div class="actions"><button type="submit" class="primary" id="org-join">합류하기</button></div>
+        </form>
+      </div>
+    </section>
 
     <!-- ===== 온보딩 ===== -->
     <section id="view-onboard" class="card onboard" hidden>
       <h2>오더노트 시작하기</h2>
       <p>식당은 평소처럼 카톡으로 주문하면 됩니다. 담당자가 그 대화를 붙여넣으면 오더노트가 품목 사전으로 읽어서 배송표 엑셀·거래처 확인서·확인할 줄 목록을 만듭니다. 설치나 가입은 없습니다.</p>
-      <label class="field"><span>유통사 이름 (확인서에 들어갑니다)</span><input type="text" id="ob-name" placeholder="예: 새벽들유통" autocomplete="organization"></label>
+      <div id="ob-upload-box" class="banner" hidden>
+        <span><strong>이 브라우저에 쓰던 데이터가 있습니다</strong> — <span id="ob-upload-info"></span>. 서버로 올리면 같은 유통사 사람들이 어느 PC에서든 같이 씁니다. 이 브라우저의 데이터는 지워지지 않습니다.</span>
+        <span class="row">
+          <button type="button" class="small primary" id="ob-upload">이 브라우저의 데이터를 서버로 올리기</button>
+          <button type="button" class="small ghost" id="ob-upload-skip">올리지 않고 새로 시작</button>
+        </span>
+      </div>
+      <label class="field" id="ob-name-wrap"><span>유통사 이름 (확인서에 들어갑니다)</span><input type="text" id="ob-name" placeholder="예: 새벽들유통" autocomplete="organization"></label>
       <div class="choice">
         <button type="button" id="ob-default"><strong>우리 주문 시작 (기본 식자재 사전 내장)</strong><span>채소·육류·수산·양념·공산품 200개 품목과 흔한 별칭이 들어 있습니다. 첫날은 확인할 줄이 많고, 고를수록 줄어듭니다.</span></button>
         <button type="button" id="ob-csv"><strong>내 품목 사전 CSV로 시작</strong><span>품목코드·품목명·규격·단위 열이 있는 CSV (이카운트 품목 내보내기 그대로도 됩니다).</span></button>
@@ -46,7 +105,7 @@
       </div>
       <input type="file" id="ob-csv-file" accept=".csv,text/csv" hidden>
       <input type="file" id="ob-import-file" accept=".json,application/json" hidden>
-      <p class="hint"><strong>거래처 정보는 유통사의 것입니다.</strong> 다른 유통사나 매칭 서비스에 쓰지 않습니다. 이 화면의 데이터는 이 브라우저에 저장되니 다른 PC나 폰에서 쓰려면 설정 → 백업으로 옮기세요.</p>
+      <p class="hint" id="ob-hint"><strong>거래처 정보는 유통사의 것입니다.</strong> 다른 유통사나 매칭 서비스에 쓰지 않습니다. 이 화면의 데이터는 이 브라우저에 저장되니 다른 PC나 폰에서 쓰려면 설정 → 백업으로 옮기세요.</p>
     </section>
 
     <!-- ===== 주문 처리 ===== -->
@@ -167,11 +226,43 @@
           <div class="row" id="s-nodays"></div>
         </div>
       </section>
+      <section class="card" id="account-card" hidden>
+        <h2>계정 · 직원</h2>
+        <p class="hint" id="acct-info"></p>
+        <div class="row" style="align-items:flex-end; margin-top:8px">
+          <label class="field" style="flex:1; max-width:280px"><span>내 이름 (동료에게 보이는 이름)</span><input type="text" id="acct-name" maxlength="40"></label>
+          <button type="button" id="acct-logout">로그아웃</button>
+        </div>
+        <h3>직원</h3>
+        <div id="team-list"></div>
+        <div id="invite-box" hidden>
+          <h3>직원 초대</h3>
+          <p class="hint">초대 코드를 만들어 직원에게 카톡 등으로 전해 주세요. 직원은 가입한 뒤 이 코드(또는 링크)로 합류합니다. 코드는 <strong>7일 동안, 한 번만</strong> 쓸 수 있습니다. 메일은 보내지 않습니다.</p>
+          <div class="row" style="margin-top:8px"><button type="button" id="invite-create">초대 코드 만들기</button></div>
+          <div id="invite-list"></div>
+        </div>
+        <h3>탈퇴</h3>
+        <div id="leave-box" hidden>
+          <p class="hint">이 유통사에서 나가면 품목 사전·거래처·기록을 더 볼 수 없습니다. 유통사의 데이터는 그대로 남습니다.</p>
+          <div class="row" style="margin-top:8px">
+            <button type="button" class="danger" id="org-leave">이 유통사에서 나가기</button>
+            <button type="button" class="danger" id="acct-delete">나가고 내 계정도 삭제</button>
+          </div>
+        </div>
+        <div id="delete-box" hidden>
+          <p class="hint">유통사의 <strong>품목 사전·거래처·기록·오늘 작업·직원 목록·AI 호출 기록이 서버에서 전부 지워지고 되돌릴 수 없습니다.</strong> 직원들도 더 이상 볼 수 없게 됩니다. 필요하면 아래 "백업 파일 저장"을 먼저 받아 두세요. 확인을 위해 유통사 이름을 그대로 적어 주세요.</p>
+          <div class="row" style="align-items:flex-end; margin-top:8px">
+            <label class="field" style="flex:1; max-width:280px"><span>유통사 이름 다시 입력</span><input type="text" id="org-delete-confirm" maxlength="40" autocomplete="off"></label>
+            <button type="button" class="danger" id="org-delete">유통사 데이터 전부 지우고 탈퇴</button>
+          </div>
+        </div>
+        <p class="error" id="acct-error" hidden></p>
+      </section>
       <section class="card">
         <h2>주문 읽는 방법</h2>
         <div class="choice" id="engine-choice">
           <button type="button" data-engine="rule"><strong>기본 (규칙)</strong><span>키·인터넷 없이 즉시. 품목 사전·별칭에 있는 표현만 알아듣습니다. 모든 산출물이 이것만으로 나옵니다.</span></button>
-          <button type="button" data-engine="llm" id="engine-llm-btn"><strong>AI 해석 (Anthropic API 키 필요)</strong><span>처음 보는 표현·사투리·"어제 거 그대로"에 강합니다. 주문 1건당 호출 1회. 실패한 주문은 자동으로 기본 방식으로 처리합니다.</span></button>
+          <button type="button" data-engine="llm" id="engine-llm-btn"><strong id="engine-llm-title">AI 해석 (Anthropic API 키 필요)</strong><span id="engine-llm-desc">처음 보는 표현·사투리·"어제 거 그대로"에 강합니다. 주문 1건당 호출 1회. 실패한 주문은 자동으로 기본 방식으로 처리합니다.</span></button>
           <button type="button" data-engine="claude" id="engine-claude-btn" hidden><strong>AI 해석 (내 claude.ai 계정)</strong><span>키 없이 이 계정으로 호출합니다. 처음 한 번 허용 여부를 묻습니다. 실패한 주문은 기본 방식으로 처리합니다.</span></button>
         </div>
         <div id="llm-opts" class="grid-2" style="margin-top:12px" hidden>
@@ -201,7 +292,7 @@
       </section>
       <section class="card">
         <h2>백업</h2>
-        <p class="hint">모든 데이터는 이 주소·이 브라우저에만 있습니다. 브라우저 데이터를 지우거나 PC를 바꾸면 사라지니 백업 파일을 받아 두세요(카톡 '나와의 채팅'에 보내 두면 폰에서도 꺼낼 수 있습니다). <span id="storage-status"></span> <span id="backup-status"></span></p>
+        <p class="hint"><span id="backup-hint">모든 데이터는 이 주소·이 브라우저에만 있습니다. 브라우저 데이터를 지우거나 PC를 바꾸면 사라지니 백업 파일을 받아 두세요(카톡 '나와의 채팅'에 보내 두면 폰에서도 꺼낼 수 있습니다).</span> <span id="storage-status"></span> <span id="backup-status"></span></p>
         <label class="check" style="display:flex; gap:8px; font-size:14px; margin-top:10px"><input type="checkbox" id="s-autobackup"> 납품분을 확정할 때마다 백업 파일 자동 저장</label>
         <div class="row" style="margin-top:10px">
           <button type="button" id="s-export">백업 파일 저장</button>
@@ -217,6 +308,7 @@
 
   <footer class="wrap foot">
     오더노트 · 카카오·ERP 직접 연동 없음(카톡 내보내기 붙여넣기 → 엑셀 업로드)<span id="foot-sep" hidden> · </span><span id="data-info"></span>
+    <span id="legal-links" hidden> · <a href="web/legal/terms.html" target="_blank" rel="noopener">이용약관</a> · <a href="web/legal/privacy.html" target="_blank" rel="noopener">개인정보처리방침</a></span>
   </footer>
 
   <!-- 확인 큐 해결 -->
@@ -253,9 +345,11 @@
     </form>
   </dialog>
 
+  <script src="web/config.js"></script>
   <script src="web/core.js"></script>
   <script src="web/kakao.js"></script>
   <script src="web/store.js"></script>
+  <script src="web/cloud.js"></script>
   <script src="web/demo.js"></script>
   <script type="module" src="web/app.js"></script>
 </body>
