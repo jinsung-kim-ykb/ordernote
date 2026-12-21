@@ -10,6 +10,7 @@ const ON = window.OrderNote;
 const Kakao = window.OrderNoteKakao;
 const Store = window.OrderNoteStore;
 const Ecount = window.OrderNoteEcount;
+const Confirm = window.OrderNoteConfirm;
 const CONFIG = window.ORDERNOTE_CONFIG || {};
 const IN_CLAUDE = typeof window.claude?.use === "function";
 const DEMO_MODE = new URLSearchParams(location.search).has("demo");
@@ -217,7 +218,7 @@ function showView(name) {
   showError("");
   if (name === "items") renderItems();
   if (name === "clients") renderClients();
-  if (name === "history") { renderHistory(); state.server?.inbound?.renderUsage?.(); state.server?.ecount?.renderHistory(); }   // 서버 모드: 오늘 AI 사용량(호출 수·상한), 이카운트 전송 이력
+  if (name === "history") { renderHistory(); state.server?.inbound?.renderUsage?.(); state.server?.ecount?.renderHistory(); state.server?.notify?.renderHistory(); }   // 서버 모드: 오늘 AI 사용량(호출 수·상한), 이카운트 전송 이력, 알림톡 발송 이력
   if (name === "settings") renderSettings();
   if (name === "inbox") { renderEngineLine(); state.server?.inbound?.refresh(); }   // 서버 모드: 카카오 채널로 받은 주문 건수 확인
   renderBanners();
@@ -305,23 +306,10 @@ function labelDate(iso) {
   return `${m}/${d}(${DAY_NAMES[new Date(y, m - 1, d).getDay()]})`;
 }
 
-/** 발신자 역할. 저장된 선택 > 설정의 담당자 이름 > 추론(1:1 방 상대가 아닌 유일한 사람, 또는 여러 방에 다 나오는 사람). 방 상대는 절대 담당자로 보지 않는다. */
+/** 발신자 역할. 저장된 선택 > 설정의 담당자 이름 > 추론(1:1 방 상대가 아닌 유일한 사람, 또는 여러 방에 다 나오는 사람). 방 상대는 절대 담당자로 보지 않는다.
+ *  규칙은 web/confirm.js 에 있다 — 확인서 알림톡을 만드는 서버 함수가 같은 규칙으로 같은 주문을 보게 하려고 한 곳에 두었다. */
 function currentRoles(stats, parsed) {
-  const ws = state.ws;
-  const me = new Set(ws.settings.담당자이름.map(norm));
-  const saved = ws.session.senders || {};
-  const partners = new Set((parsed.partners || []).map(norm));
-  const nonPartner = stats.filter((s) => partners.size && !partners.has(norm(s.name)));
-  const roles = {};
-  const inferred = [];
-  for (const s of stats) {
-    let role = "order";
-    if (hasOwn(saved, s.name)) role = saved[s.name];
-    else if (me.has(norm(s.name))) role = "me";
-    else if (!partners.has(norm(s.name)) && ((nonPartner.length === 1 && nonPartner[0] === s) || ((parsed.rooms || 0) >= 2 && s.rooms >= 2))) { role = "me"; inferred.push(s.name); }
-    roles[s.name] = role;
-  }
-  return { roles, inferred };
+  return Confirm.roles(ON, state.ws, stats, parsed);
 }
 
 function parseInput() {
@@ -504,6 +492,7 @@ function render(res) {
   renderPicking(res);
   renderDetail(res);
   state.server?.ecount?.render();              // 서버 모드: 확정한 뒤에만 "이카운트로 보내기"가 보인다(web/ecount-ui.js)
+  state.server?.notify?.render();              // 서버 모드: 확정한 뒤에만 "확인서 알림톡 보내기"가 보인다(web/notify-ui.js)
 }
 
 function table(headers, rows, rowClass = () => "", stack = false) {
@@ -544,9 +533,9 @@ function renderConfirm(res, confs) {
   const status = (c) => (!hasOwn(sent, c.client) ? "unsent" : sent[c.client] === confirmHash(c.text) ? "sent" : "changed");
   const done = list.filter((c) => status(c) === "sent").length;
   $("#tab-confirm").textContent = `거래처 확인서 (${done}/${list.length})`;
-  panel.innerHTML = `<p class="hint">거래처 카톡에 그대로 붙여넣는 확인 문구입니다. 복사하면 '보냄'으로 표시되고 다음 거래처로 넘어갑니다. 보낸 뒤 내용이 바뀌면 '다시 보내기'로 표시됩니다. (알림톡 자동 발송은 비즈니스 채널 심사 후)</p>
+  panel.innerHTML = `<p class="hint">거래처 카톡에 그대로 붙여넣는 확인 문구입니다. 복사하면 '보냄'으로 표시되고 다음 거래처로 넘어갑니다. 보낸 뒤 내용이 바뀌면 '다시 보내기'로 표시됩니다.${state.server?.notify ? " 알림톡을 연결했으면 납품분을 확정한 뒤 '확인서 알림톡 보내기'로 보낼 수도 있습니다(알림톡으로 보낸 것은 여기서 '보냄'으로 표시되지 않습니다 — 결과 창과 기록 탭에서 봅니다)." : ""}</p>
     <div class="confirm-grid">${list.map((c, i) => `
-    <article class="confirm ${status(c) === "sent" ? "sent" : ""}" id="confirm-card-${i}">
+    <article class="confirm ${status(c) === "sent" ? "sent" : ""}" id="confirm-card-${i}" data-client="${esc(c.client)}">
       <header><strong>${esc(c.client)}</strong>${c.pending ? `<span class="badge warn">확인 중 ${c.pending}</span>` : ""}${status(c) === "changed" ? `<span class="badge add">바뀜 — 다시 보내기</span>` : ""}
         <label><input type="checkbox" data-sent="${esc(c.client)}" ${status(c) === "sent" ? "checked" : ""} ${state.readOnly ? "disabled" : ""}> 보냄</label>
         <button type="button" class="ghost small" data-copy="${i}">복사</button></header>
@@ -1069,11 +1058,13 @@ function renderClients() {
   const names = Object.keys(ws.clients).sort((a, b) => a.localeCompare(b, "ko"));
   const box = $("#clients-table");
   if (!names.length) { box.innerHTML = `<p class="empty">거래처가 없습니다. 납품분을 확정하면 자동으로 생기고, 직접 추가할 수도 있습니다.</p>`; return; }
-  box.innerHTML = `<div class="table-wrap"><table><thead><tr><th>거래처명</th><th>카톡 이름</th><th>이카운트 거래처코드</th><th>직전 주문</th><th>직전 주문일</th><th class="num">주문 횟수</th><th></th></tr></thead><tbody>` +
+  // 휴대폰 번호 칸은 서버 모드에서만 보인다(확인서 알림톡은 서버가 보낸다 — web/notify-ui.js). 서버 없는 모드의 표는 그대로다
+  box.innerHTML = `<div class="table-wrap"><table><thead><tr><th>거래처명</th><th>카톡 이름</th><th>이카운트 거래처코드</th>${SERVER ? "<th>휴대폰 번호(알림톡)</th>" : ""}<th>직전 주문</th><th>직전 주문일</th><th class="num">주문 횟수</th><th></th></tr></thead><tbody>` +
     names.map((n) => { const c = ws.clients[n]; return `<tr data-name="${esc(n)}">
       <td><input type="text" data-f="name" value="${esc(n)}" aria-label="거래처명" maxlength="60"></td>
       <td><input type="text" data-f="kakao" value="${esc((c.표시이름 || []).join(", "))}" placeholder="카톡에 보이는 이름" aria-label="카톡 이름"></td>
       <td><input type="text" class="short" data-f="erp" value="${esc(c.ERP코드 || "")}" aria-label="이카운트 거래처코드" maxlength="30"></td>
+      ${SERVER ? `<td><input type="tel" class="phone" data-f="phone" value="${esc(Store.formatPhone(c.휴대폰))}" placeholder="010-0000-0000" aria-label="휴대폰 번호" maxlength="20" autocomplete="off" inputmode="tel"></td>` : ""}
       <td class="small">${esc(summarizeOrder(ws, c.직전주문)) || `<span class="muted">없음</span>`}
         <div class="inline-edit"><input type="text" data-f="last" placeholder="직접 입력: 대파 2단, 양파 1망" aria-label="직전 주문 입력"></div></td>
       <td>${esc(c.직전주문일 || "")}</td>
@@ -1089,6 +1080,12 @@ function renderClients() {
       }
       else if (inp.dataset.f === "kakao") ws.clients[name].표시이름 = inp.value.split(",").map((s) => s.trim().slice(0, 60)).filter((s) => s && s !== name);
       else if (inp.dataset.f === "erp") ws.clients[name].ERP코드 = inp.value.trim().slice(0, 30);
+      else if (inp.dataset.f === "phone") {
+        // 숫자만 남겨 저장한다. 휴대폰 번호 모양이 아니면 저장하지 않는다(틀린 번호로 알림톡이 나가지 않게). 비우면 번호를 지운다
+        const digits = Store.normalizePhone(inp.value);
+        if (inp.value.trim() && !digits) throw new Error("휴대폰 번호를 확인해 주세요. 010-1234-5678처럼 휴대폰 번호만 넣을 수 있습니다(일반 전화번호는 알림톡을 받을 수 없습니다).");
+        if (digits) ws.clients[name].휴대폰 = digits; else delete ws.clients[name].휴대폰;
+      }
       else if (inp.dataset.f === "last") {
         if (!inp.value.trim()) return;
         const { out, miss } = await parseLastOrder(ws, inp.value);
@@ -1097,7 +1094,7 @@ function renderClients() {
         if (miss.length) showError(`사전에 없는 표현은 뺐습니다: ${miss.join(", ")}`);
       }
       touch(true); renderClients();
-    } catch (e) { showError(e.message); if (inp.dataset.f === "name") inp.value = name; }
+    } catch (e) { showError(e.message); if (inp.dataset.f === "name") inp.value = name; if (inp.dataset.f === "phone") inp.value = Store.formatPhone(ws.clients[name]?.휴대폰); }
   }));
   box.querySelectorAll("[data-del]").forEach((b) => b.addEventListener("click", () => {
     if (b.dataset.armed) { delete ws.clients[b.dataset.del]; delete ws.clientAliases[b.dataset.del]; touch(true); renderChrome(); renderClients(); return; }
@@ -1180,6 +1177,7 @@ function renderSettings() {
   state.server?.renderAccount();
   state.server?.inbound?.renderSettings();     // 서버 모드: 카카오톡 채널 수신 설정(web/inbound-ui.js)
   state.server?.ecount?.renderSettings();      // 서버 모드: 이카운트 연결 설정(web/ecount-ui.js)
+  state.server?.notify?.renderSettings();      // 서버 모드: 확인서 알림톡 연결 설정(web/notify-ui.js)
 }
 
 function renderTemplateSettings() {
@@ -1524,7 +1522,19 @@ const serverHooks = {
   parseInput: () => parseInput(), process: (opts) => process(opts), effectiveEngine: () => effectiveEngine(),
   // 서버가 이미 읽어 둔 결과를 AI 캐시(session.extracted)에 넣을 때 쓰는 이름 — 캐시 키에 들어간다
   aiEngineName: () => aiEngineName(),
+  // 알림톡이 안 된 거래처(web/notify-ui.js): 그 거래처의 확인서(복사해서 카톡에 붙여넣는 글)로 바로 간다
+  showConfirmCard: (client) => showConfirmCard(client),
 };
+
+/** 주문 처리 화면의 "거래처 확인서" 탭을 열고 그 거래처의 확인서로 간다(복사 버튼에 초점). */
+function showConfirmCard(client) {
+  if (state.view !== "inbox") showView("inbox");
+  $("#tab-confirm").click();
+  const card = $$('[data-panel="confirm"] article.confirm').find((a) => a.dataset.client === client);
+  if (!card) return;
+  card.scrollIntoView({ block: "center" });
+  card.querySelector("[data-copy]")?.focus();
+}
 
 /** 오늘 작업을 다른 창이 편집 중이면 주문 처리 화면을 읽기 전용으로 바꾼다(보기·내려받기는 그대로). */
 function setReadOnly(flag) {
@@ -1536,6 +1546,7 @@ function setReadOnly(flag) {
   if (state.readOnly && $("#resolve-dialog").open) $("#resolve-dialog").close();
   state.server?.inbound?.render();             // 읽기 전용이면 받은 주문 가져오기를 막는다
   state.server?.ecount?.render();              // 읽기 전용이면 이카운트로 보내기도 막는다
+  state.server?.notify?.render();              // 읽기 전용이면 알림톡 보내기도 막는다
   if (changed && state.ws && !GATE_VIEWS.includes(state.view)) { parseInput(); if (state.result) render(state.result); }
 }
 

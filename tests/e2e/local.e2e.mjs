@@ -61,26 +61,42 @@ test("서버 설정이 없으면 로그인 없이 지금처럼 동작한다 (샘
   assert.equal(await page.textContent("#k-orders"), "20건");
   assert.equal(await page.textContent("#ws-name"), "테스트유통");
   // 서버 모드에서만 쓰는 것들은 보이지도, 불러오지도 않는다
-  for (const sel of ["#sync-status", "#lock-banner", "#conflict-banner", "#legal-links", "#kakao-in", "#kakao-assign", "#ecount-env", "#ecount-send", "#ecount-dialog"]) assert.equal(await page.isVisible(sel), false, sel);
+  for (const sel of ["#sync-status", "#lock-banner", "#conflict-banner", "#legal-links", "#kakao-in", "#kakao-assign", "#ecount-env", "#ecount-send", "#ecount-dialog",
+    "#notify-send", "#notify-dialog", "#foot-notify"]) assert.equal(await page.isVisible(sel), false, sel);
+  // 거래처 확인서(복사해서 카톡에 붙여넣는 글)는 5단계 이전과 글자 하나까지 같다 — 정답 파일(tests/fixtures/confirm-golden.json)의 "샘플 카톡 내보내기"와 견준다
+  await page.click("#tab-confirm");
+  const cards = await page.locator('[data-panel="confirm"] article.confirm').evaluateAll((list) => list.map((a) => ({ client: a.querySelector("header strong").textContent, text: a.querySelector("pre").textContent })));
+  const golden = JSON.parse(fs.readFileSync(path.join(ROOT, "tests/fixtures/confirm-golden.json"), "utf8"))["샘플 카톡 내보내기"].map((c) => ({ client: c.client, text: c.text.replace("[새벽들유통]", "[테스트유통]") }));
+  assert.deepEqual(cards, golden.slice().sort((a, b) => a.client.localeCompare(b.client, "ko")), "화면의 확인서 = 정답 파일(유통사 이름만 이 테스트의 것)");
+  assert.equal(await page.isVisible('[data-panel="confirm"] [data-copy]'), true, "복사 방식은 그대로 있다");
+  await page.click("#tab-queue");
   // 이카운트 엑셀·복사는 지금처럼 있다. 납품분을 확정해도 "이카운트로 보내기"는 서버 모드에서만 보인다
   assert.equal(await page.isVisible("#dl-erp"), true);
   assert.equal(await page.isVisible("#copy-erp"), true);
   await page.click("#confirm-day");
   await page.waitForFunction(() => /확정했어요/.test(document.querySelector("#progress").textContent));
   assert.equal(await page.isVisible("#ecount-send"), false, "이카운트로 보내기는 서버 모드에서만");
+  assert.equal(await page.isVisible("#notify-send"), false, "확인서 알림톡 보내기는 서버 모드에서만");
+  // 거래처 화면: 휴대폰 번호 칸과 그 안내는 서버 모드에서만 있다(표가 5단계 이전과 같다)
+  await page.click('#nav button[data-view="clients"]');
+  assert.deepEqual(await page.locator("#clients-table thead th").allTextContents(), ["거래처명", "카톡 이름", "이카운트 거래처코드", "직전 주문", "직전 주문일", "주문 횟수", ""]);
+  assert.equal(await page.locator('#clients-table input[data-f="phone"]').count(), 0);
+  assert.equal(await page.isVisible("#clients-phone-hint"), false);
   await page.click('#nav button[data-view="history"]');
   assert.equal(await page.isVisible("#ecount-history"), false);
+  assert.equal(await page.isVisible("#notify-history"), false);
   await page.click('#nav button[data-view="settings"]');
   assert.equal(await page.isVisible("#account-card"), false);
   assert.equal(await page.isVisible("#kakao-card"), false, "카카오 채널 수신 설정은 서버 모드에서만");
   assert.equal(await page.isVisible("#ecount-card"), false, "이카운트 연결 설정은 서버 모드에서만");
+  assert.equal(await page.isVisible("#notify-card"), false, "알림톡 연결 설정은 서버 모드에서만");
   assert.equal(await page.isVisible("#s-warehouse"), true, "이카운트 업로드(엑셀)의 출하창고 코드는 그대로");
   assert.equal(await page.isVisible("#s-reset"), true);
   assert.equal((await page.textContent("#engine-llm-title")).trim(), "AI 해석 (Anthropic API 키 필요)");
   await page.click('#engine-choice button[data-engine="llm"]');
   assert.equal(await page.isVisible("#s-key"), true, "서버 없는 모드에서는 지금처럼 API 키를 직접 넣는다");
   await page.click('#engine-choice button[data-engine="rule"]');
-  assert.ok(!requested.some((p) => /supabase|account\.js|inbound|ecount-ui/.test(p)), `서버 모드 파일을 불러옴: ${requested.filter((p) => /supabase|account\.js|inbound|ecount-ui/.test(p))}`);
+  assert.ok(!requested.some((p) => /supabase|account\.js|inbound|ecount-ui|notify-ui/.test(p)), `서버 모드 파일을 불러옴: ${requested.filter((p) => /supabase|account\.js|inbound|ecount-ui|notify-ui/.test(p))}`);
   // 저장은 이 브라우저(localStorage)에
   await page.waitForFunction(() => !!localStorage.getItem("ordernote.workspace.v1"));
   assert.deepEqual(await page.evaluate(() => Object.keys(localStorage).filter((k) => !k.startsWith("ordernote.workspace.v1"))), []);

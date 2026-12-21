@@ -73,7 +73,7 @@ button.ghost { background: transparent; }
 button.small { padding: 4px 10px; font-size: 13px; }
 button.danger { color: var(--danger); border-color: var(--danger); }
 button.ok { color: var(--ok); border-color: var(--ok); }
-input[type="text"], input[type="password"], input[type="number"], input[type="date"], select, textarea {
+input[type="text"], input[type="password"], input[type="number"], input[type="date"], input[type="tel"], select, textarea {
   font: inherit; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2); color: var(--text); min-width: 0; max-width: 100%;
 }
 textarea { width: 100%; min-height: 220px; resize: vertical; font: 13.5px/1.6 var(--mono); }
@@ -150,6 +150,7 @@ tr.pending td { background: var(--warn-bg); }
 tr.excluded td { color: var(--muted); }
 td input, td select { width: 100%; padding: 5px 7px; font-size: 13.5px; }
 td input.short { max-width: 90px; }
+td input.phone { min-width: 128px; max-width: 150px; }
 .meter { display: inline-block; width: 110px; height: 8px; border-radius: 4px; background: var(--meter-track); vertical-align: middle; margin-right: 8px; overflow: hidden; }
 .meter > i { display: block; height: 100%; background: var(--meter-fill); border-radius: 4px; }
 
@@ -278,6 +279,32 @@ body.readonly #ecount-send { display: none !important; }
 .warn-text { color: var(--warn-text); font-weight: 600; }
 #ecount-card .banner { margin: 10px 0 0; }
 #ecount-history h3 { margin: 22px 0 0; font-size: 15px; }
+
+/* 확인서를 알림톡으로 보내기(5단계): 보내기 미리보기와 결과 · 설정의 템플릿 변수 · 발송 이력 */
+body.readonly #notify-send { display: none !important; }
+#notify-dialog { max-width: min(760px, calc(100vw - 32px)); }
+#nt-body { display: grid; gap: 10px; max-height: min(62vh, 560px); overflow: auto; }
+#nt-body .banner { margin: 0; }
+.nt-summary { margin: 0; font-size: 15px; }
+.nt-list { display: grid; gap: 10px; }
+.nt-client { border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2); min-width: 0; }
+.nt-client header { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 10px; }
+.nt-client header .nt-pick, .nt-client header .nt-resend { margin-left: auto; }
+.nt-pick, .nt-resend { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; white-space: nowrap; }
+.nt-msg { border-top: 1px solid var(--border); padding: 6px 12px 0; }
+.nt-msg pre, .nt-hist-msg pre { margin: 4px 0 0; padding: 0 0 10px; white-space: pre-wrap; word-break: keep-all; overflow-wrap: anywhere; font: 14px/1.6 var(--font); }
+.nt-note { margin: 0; padding: 0 12px 10px; }
+.nt-excluded { border: 1px solid var(--warn-border); background: var(--warn-bg); color: var(--warn-text); border-radius: 8px; padding: 10px 12px; font-size: 14px; }
+.nt-table td { vertical-align: top; }
+.nt-resolve { display: inline-flex; gap: 6px; align-items: center; }
+.nt-hist-msg { font-size: 13.5px; padding: 2px 0; }
+.nt-hist-msg details { margin: 2px 0 4px; }
+.nt-hist-msg summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+#notify-card .banner { margin: 10px 0 0; }
+#notify-card textarea { width: 100%; min-height: 0; font: 14px/1.6 var(--font); }
+.notify-vars { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr)); gap: 8px; }
+.notify-vars .hint { grid-column: 1 / -1; }
+#notify-history h3 { margin: 22px 0 0; font-size: 15px; }
 
 /* ---------- 인쇄: 선택한 패널만 */
 @media print {

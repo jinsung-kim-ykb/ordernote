@@ -180,6 +180,8 @@
           <button type="button" id="copy-erp">이카운트 붙여넣기용 복사</button>
           <!-- 서버 모드에서 이카운트를 연결했고, 납품분을 확정한 뒤에만 보인다 -->
           <button type="button" id="ecount-send" hidden>이카운트로 보내기</button>
+          <!-- 서버 모드에서 알림톡을 연결했고, 납품분을 확정한 뒤에만 보인다 -->
+          <button type="button" id="notify-send" hidden>확인서 알림톡 보내기</button>
           <button type="button" id="dl-csv">확인할 줄 CSV</button>
           <span class="spacer"></span>
           <span id="confirm-state" class="muted small"></span>
@@ -227,6 +229,8 @@
           <div class="row"><button type="button" id="clients-add">거래처 추가</button></div>
         </div>
         <p class="hint">처음 보는 카톡 발신자는 확정할 때 자동으로 거래처가 됩니다. 표시 이름이 거래처명과 다르면 <strong>카톡 이름</strong>에 적어 두세요. <strong>직전 주문</strong>은 "어제 거 그대로"를 풀 때 쓰이며 확정할 때마다 갱신됩니다. 첫날이면 "대파 2단, 양파 1망"처럼 직접 적어 둘 수 있습니다.</p>
+        <!-- 서버 모드에서만 보인다(휴대폰 번호 칸도 서버 모드에서만 있다) -->
+        <p class="hint" id="clients-phone-hint" hidden><strong>휴대폰 번호(알림톡)</strong>에는 주문 확인 알림톡을 받을 거래처 담당자의 휴대폰 번호를 넣습니다. 번호가 없는 거래처에는 알림톡을 보내지 않습니다(확인서 복사는 그대로 됩니다). 번호는 주문 확인 안내를 보내는 데만 쓰고, 칸을 비우면 지워집니다.</p>
         <div id="clients-table"></div>
       </section>
     </section>
@@ -245,6 +249,13 @@
           <p class="hint">언제 누가 몇 건을 보냈고 전표번호가 무엇인지입니다. <strong>보냈는지 알 수 없음</strong>은 이카운트의 응답을 받지 못한 전표입니다 — 오더노트는 다시 보내지 않습니다. 이카운트 화면에서 그 전표가 있는지 확인한 뒤 눌러 주세요.</p>
           <div id="ecount-history-list"></div>
           <p class="error" id="ecount-history-error" hidden></p>
+        </div>
+        <!-- 확인서 알림톡 발송 이력(서버 모드에서 알림톡을 보낸 적이 있을 때만 보인다) -->
+        <div id="notify-history" hidden>
+          <h3>확인서 알림톡 발송 이력</h3>
+          <p class="hint">언제 누가 어느 거래처에 무엇을 보냈는지입니다. <strong>접수됨</strong>은 발송 대행사(솔라피)가 발송 요청을 받았다는 뜻이고, 식당 휴대폰에 도착했는지는 여기서 알 수 없습니다(솔라피 화면에서 확인합니다). <strong>보냈는지 알 수 없음</strong>은 응답을 받지 못한 것입니다 — 오더노트는 다시 보내지 않습니다. 솔라피 화면이나 식당에 확인한 뒤 눌러 주세요. 이력은 90일 뒤 지워집니다.</p>
+          <div id="notify-history-list"></div>
+          <p class="error" id="notify-history-error" hidden></p>
         </div>
       </section>
     </section>
@@ -289,7 +300,7 @@
           </div>
         </div>
         <div id="delete-box" hidden>
-          <p class="hint">유통사의 <strong>품목 사전·거래처·기록·오늘 작업·직원 목록·AI 호출 기록·카카오톡 채널로 받은 주문과 발신자·이카운트 연결(인증키)과 전송 이력이 서버에서 전부 지워지고 되돌릴 수 없습니다.</strong> (이카운트에 이미 만들어진 전표는 지워지지 않습니다.) 직원들도 더 이상 볼 수 없게 됩니다. 필요하면 아래 "백업 파일 저장"을 먼저 받아 두세요. 확인을 위해 유통사 이름을 그대로 적어 주세요.</p>
+          <p class="hint">유통사의 <strong>품목 사전·거래처·기록·오늘 작업·직원 목록·AI 호출 기록·카카오톡 채널로 받은 주문과 발신자·이카운트 연결(인증키)과 전송 이력·알림톡 연결(키)과 발송 이력·거래처 담당자 휴대폰 번호가 서버에서 전부 지워지고 되돌릴 수 없습니다.</strong> (이카운트에 이미 만들어진 전표는 지워지지 않습니다.) 직원들도 더 이상 볼 수 없게 됩니다. 필요하면 아래 "백업 파일 저장"을 먼저 받아 두세요. 확인을 위해 유통사 이름을 그대로 적어 주세요.</p>
           <div class="row" style="align-items:flex-end; margin-top:8px">
             <label class="field" style="flex:1; max-width:280px"><span>유통사 이름 다시 입력</span><input type="text" id="org-delete-confirm" maxlength="40" autocomplete="off"></label>
             <button type="button" class="danger" id="org-delete">유통사 데이터 전부 지우고 탈퇴</button>
@@ -386,6 +397,45 @@
         </div>
         <p class="error" id="ecount-error" hidden></p>
       </section>
+      <!-- 확인서를 알림톡으로 보내기 (서버 모드에서만 보인다. 연결 설정·시험 발송은 대표만) -->
+      <section class="card" id="notify-card" hidden>
+        <h2>확인서를 알림톡으로 보내기</h2>
+        <p class="hint">납품분을 확정한 뒤 <strong>확인서 알림톡 보내기</strong>를 누르면, 미리보기를 거쳐 거래처 담당자의 휴대폰으로 주문 확인 알림톡이 나갑니다. 확정했다고 자동으로 나가지 않습니다. 유통사 자신의 카카오톡 채널과 검수를 통과한 템플릿, 발송 대행사(솔라피) 계정이 있어야 합니다 — 준비하는 순서는 <a href="https://github.com/jinsung-kim-ykb/ordernote/blob/main/docs/ALIMTALK_SETUP.md" target="_blank" rel="noopener">알림톡 연결 안내</a>, 검수에 낼 템플릿 초안은 <a href="https://github.com/jinsung-kim-ykb/ordernote/blob/main/docs/ALIMTALK_TEMPLATES.md" target="_blank" rel="noopener">템플릿 초안</a>에 있습니다. 받는 번호는 거래처 화면의 "휴대폰 번호(알림톡)" 칸에서 넣습니다. 확인서를 복사해 직접 보내는 방식은 지금처럼 그대로 쓸 수 있습니다.</p>
+        <p class="hint" id="notify-status" aria-live="polite"></p>
+        <div id="notify-halt" class="banner warn" hidden>
+          <span id="notify-halt-text"></span>
+          <button type="button" class="small" id="notify-resume">확인했어요 — 다시 켜기</button>
+        </div>
+        <div id="notify-owner" hidden>
+          <div class="grid-2" style="margin-top:8px">
+            <label class="field"><span>솔라피 API Key <span class="muted" id="notify-key-state"></span></span><input type="password" id="notify-key" maxlength="100" autocomplete="new-password" spellcheck="false"></label>
+            <label class="field"><span>솔라피 API Secret</span><input type="password" id="notify-secret" maxlength="200" autocomplete="new-password" spellcheck="false"></label>
+            <label class="field"><span>카카오톡 채널 ID (솔라피의 pfId)</span><input type="text" id="notify-pf" maxlength="100" autocomplete="off" spellcheck="false"></label>
+            <label class="field"><span>템플릿 ID (검수를 통과한 것)</span><input type="text" id="notify-template-id" maxlength="100" autocomplete="off" spellcheck="false"></label>
+            <label class="field"><span>발신번호 (솔라피에 등록한 번호 · 숫자만)</span><input type="tel" id="notify-sender" maxlength="20" autocomplete="off" inputmode="tel" placeholder="예: 0200000000"></label>
+            <label class="field"><span>하루 발송 상한 (건)</span><input type="number" id="notify-limit" min="1" max="10000" step="1" inputmode="numeric"></label>
+          </div>
+          <label class="field" style="margin-top:10px"><span>템플릿 본문 — 솔라피에 등록해 검수를 통과한 글을 <strong>그대로</strong> 붙여넣으세요(<code>#{변수}</code> 포함). 미리보기와 글자 수 계산에 씁니다</span>
+            <textarea id="notify-template" rows="5" maxlength="1000" spellcheck="false" placeholder="#{거래처명}님, 주문 내용을 안내드립니다.&#10;&#10;#{주문내용}"></textarea></label>
+          <div class="row" style="margin-top:6px">
+            <button type="button" class="ghost small" id="notify-draft-a">초안 A 넣기 (변수 적게)</button>
+            <button type="button" class="ghost small" id="notify-draft-b">초안 B 넣기 (주문 내역을 변수로)</button>
+          </div>
+          <div id="notify-vars" class="notify-vars" aria-live="polite"></div>
+          <div class="row" style="margin-top:10px">
+            <button type="button" id="notify-save">연결 저장</button>
+            <button type="button" class="ghost danger" id="notify-disconnect">연결 지우기</button>
+            <span id="notify-msg" class="muted small" aria-live="polite"></span>
+          </div>
+          <div class="row" style="margin-top:14px; align-items:flex-end">
+            <label class="field" style="max-width:220px"><span>시험 발송 받을 번호 (내 휴대폰)</span><input type="tel" id="notify-test-to" maxlength="20" autocomplete="off" inputmode="tel" placeholder="010-0000-0000"></label>
+            <button type="button" id="notify-test">시험 발송</button>
+            <span id="notify-test-msg" class="muted small" aria-live="polite"></span>
+          </div>
+          <p class="hint">API Key 와 Secret 은 서버에 암호화해서 저장하고, 이 화면으로 다시 내려오지 않습니다(Key 의 끝 네 글자만 보입니다). <strong>시험 발송</strong>은 위 번호 한 곳으로 시험 문구를 보냅니다 — <strong>실제로 1건이 발송되고 요금이 나갑니다</strong>(하루 5번까지). 알림톡이 실패해도 <strong>문자로 대신 보내지 않습니다.</strong> <strong>연결 지우기</strong>를 누르면 저장된 키도 지워집니다(발송 이력은 남습니다).</p>
+        </div>
+        <p class="error" id="notify-error" hidden></p>
+      </section>
       <section class="card">
         <h2>백업</h2>
         <p class="hint"><span id="backup-hint">모든 데이터는 이 주소·이 브라우저에만 있습니다. 브라우저 데이터를 지우거나 PC를 바꾸면 사라지니 백업 파일을 받아 두세요(카톡 '나와의 채팅'에 보내 두면 폰에서도 꺼낼 수 있습니다).</span> <span id="storage-status"></span> <span id="backup-status"></span></p>
@@ -403,7 +453,7 @@
   </main>
 
   <footer class="wrap foot">
-    오더노트 · <span id="foot-note">카카오·ERP 직접 연동 없음(카톡 내보내기 붙여넣기 → 엑셀 업로드)</span><span id="foot-sep" hidden> · </span><span id="data-info"></span>
+    오더노트 · <span id="foot-note">카카오·ERP 직접 연동 없음(카톡 내보내기 붙여넣기 → 엑셀 업로드)</span><span id="foot-notify" hidden> · 확인서 알림톡 연결됨</span><span id="foot-sep" hidden> · </span><span id="data-info"></span>
     <span id="legal-links" hidden> · <a href="web/legal/terms.html" target="_blank" rel="noopener">이용약관</a> · <a href="web/legal/privacy.html" target="_blank" rel="noopener">개인정보처리방침</a></span>
   </footer>
 
@@ -418,6 +468,20 @@
         <span id="ec-progress" class="muted small" aria-live="polite"></span>
         <button type="button" class="ghost" id="ec-close">닫기</button>
         <button type="button" class="primary" id="ec-go" hidden>보내기</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- 확인서 알림톡 보내기: 미리보기 → 확인 → 결과 (서버 모드에서만 쓴다) -->
+  <dialog id="notify-dialog" aria-labelledby="nt-title">
+    <div class="dlg">
+      <div class="row between"><h3 id="nt-title">확인서 알림톡 보내기</h3><span id="nt-date" class="badge"></span></div>
+      <div id="nt-body" aria-live="polite"></div>
+      <p class="error" id="nt-error" hidden></p>
+      <div class="btns">
+        <span id="nt-progress" class="muted small" aria-live="polite"></span>
+        <button type="button" class="ghost" id="nt-close">닫기</button>
+        <button type="button" class="primary" id="nt-go" hidden>보내기</button>
       </div>
     </div>
   </dialog>
@@ -461,6 +525,7 @@
   <script src="web/kakao.js"></script>
   <script src="web/store.js"></script>
   <script src="web/ecount.js"></script>
+  <script src="web/confirm.js"></script>
   <script src="web/cloud.js"></script>
   <script src="web/demo.js"></script>
   <script type="module" src="web/app.js"></script>
