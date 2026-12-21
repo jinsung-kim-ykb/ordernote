@@ -218,7 +218,7 @@ function showView(name) {
   if (name === "clients") renderClients();
   if (name === "history") renderHistory();
   if (name === "settings") renderSettings();
-  if (name === "inbox") renderEngineLine();
+  if (name === "inbox") { renderEngineLine(); state.server?.inbound?.refresh(); }   // 서버 모드: 카카오 채널로 받은 주문 건수 확인
   renderBanners();
   // 로그인·유통사 화면에서는 주소를 건드리지 않는다(메일 링크의 토큰이 주소에 실려 온다)
   if (!IN_CLAUDE && name !== "auth" && name !== "org") { try { history.replaceState(null, "", name === "inbox" || name === "onboard" ? location.pathname + location.search : `#${HASH_TOKEN[name] || name}`); } catch { /* ignore */ } }
@@ -1188,6 +1188,7 @@ function renderSettings() {
   }
   renderBackupStatus();
   state.server?.renderAccount();
+  state.server?.inbound?.renderSettings();     // 서버 모드: 카카오톡 채널 수신 설정(web/inbound-ui.js)
 }
 
 function renderTemplateSettings() {
@@ -1526,6 +1527,8 @@ const serverHooks = {
   $, $$, esc, state, CONFIG, Store, ON, showView, showError, renderChrome,
   openLocal, openWorkspace, closeWorkspace, flushSave, startWorkspace,
   applyRemote, saveFile, setReadOnly,
+  // 받은 주문 가져오기(web/inbound-ui.js)가 붙여넣기와 같은 경로를 타기 위해 쓴다
+  parseInput: () => parseInput(), process: (opts) => process(opts), effectiveEngine: () => effectiveEngine(),
 };
 
 /** 오늘 작업을 다른 창이 편집 중이면 주문 처리 화면을 읽기 전용으로 바꾼다(보기·내려받기는 그대로). */
@@ -1536,6 +1539,7 @@ function setReadOnly(flag) {
   $("#orders").readOnly = state.readOnly;
   $("#delivery-date").disabled = state.readOnly;
   if (state.readOnly && $("#resolve-dialog").open) $("#resolve-dialog").close();
+  state.server?.inbound?.render();             // 읽기 전용이면 받은 주문 가져오기를 막는다
   if (changed && state.ws && !GATE_VIEWS.includes(state.view)) { parseInput(); if (state.result) render(state.result); }
 }
 

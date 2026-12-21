@@ -110,6 +110,23 @@
 
     <!-- ===== 주문 처리 ===== -->
     <section id="view-inbox" hidden>
+      <!-- 카카오톡 채널로 받은 주문 (서버 모드에서만 보인다) -->
+      <div id="kakao-in" class="banner" hidden>
+        <span id="kakao-in-text" aria-live="polite"></span>
+        <button type="button" class="small primary" id="kakao-in-import">받은 주문 가져오기</button>
+      </div>
+      <section id="kakao-assign" class="card" hidden aria-labelledby="kakao-assign-title">
+        <div class="card-head">
+          <h2 id="kakao-assign-title">처음 보는 발신자 — 어느 거래처인가요?</h2>
+          <div class="row"><button type="button" class="ghost small" id="kakao-assign-close">나중에 하기</button></div>
+        </div>
+        <p class="hint">카카오톡 채널은 보낸 사람의 이름이나 전화번호를 알려 주지 않습니다. 보낸 글을 보고 어느 거래처인지 <strong>한 번만</strong> 지정하면, 다음부터는 자동으로 그 거래처의 주문으로 들어옵니다. 지정하지 않은 발신자의 글은 가져오지 않고 그대로 남겨 둡니다.</p>
+        <div id="kakao-assign-list"></div>
+        <div class="actions">
+          <button type="button" class="primary" id="kakao-assign-go">지정한 거래처로 가져오기</button>
+          <span id="kakao-assign-msg" class="progress" aria-live="polite"></span>
+        </div>
+      </section>
       <section class="card" aria-labelledby="in-title">
         <div class="card-head">
           <h2 id="in-title"><span class="step">1</span> 카톡 주문 붙여넣기</h2>
@@ -250,13 +267,40 @@
           </div>
         </div>
         <div id="delete-box" hidden>
-          <p class="hint">유통사의 <strong>품목 사전·거래처·기록·오늘 작업·직원 목록·AI 호출 기록이 서버에서 전부 지워지고 되돌릴 수 없습니다.</strong> 직원들도 더 이상 볼 수 없게 됩니다. 필요하면 아래 "백업 파일 저장"을 먼저 받아 두세요. 확인을 위해 유통사 이름을 그대로 적어 주세요.</p>
+          <p class="hint">유통사의 <strong>품목 사전·거래처·기록·오늘 작업·직원 목록·AI 호출 기록·카카오톡 채널로 받은 주문과 발신자가 서버에서 전부 지워지고 되돌릴 수 없습니다.</strong> 직원들도 더 이상 볼 수 없게 됩니다. 필요하면 아래 "백업 파일 저장"을 먼저 받아 두세요. 확인을 위해 유통사 이름을 그대로 적어 주세요.</p>
           <div class="row" style="align-items:flex-end; margin-top:8px">
             <label class="field" style="flex:1; max-width:280px"><span>유통사 이름 다시 입력</span><input type="text" id="org-delete-confirm" maxlength="40" autocomplete="off"></label>
             <button type="button" class="danger" id="org-delete">유통사 데이터 전부 지우고 탈퇴</button>
           </div>
         </div>
         <p class="error" id="acct-error" hidden></p>
+      </section>
+      <!-- 카카오톡 채널 수신 설정 (서버 모드에서만 보인다. 주소·켜기/끄기·답장 문구는 대표만) -->
+      <section class="card" id="kakao-card" hidden>
+        <h2>카카오톡 채널로 주문 받기</h2>
+        <p class="hint">식당이 우리 카카오톡 채널에 보낸 글이, 붙여넣지 않아도 "주문 처리" 화면에 <strong>받은 주문</strong>으로 들어옵니다. 식당은 접수 답장을 바로 받고, 아무것도 설치하지 않습니다. 채널·챗봇을 연결하는 순서는 <a href="https://github.com/jinsung-kim-ykb/ordernote/blob/main/docs/KAKAO_SETUP.md" target="_blank" rel="noopener">카카오 채널 연결 안내</a>에 있습니다. 붙여넣기는 지금처럼 그대로 쓸 수 있습니다.</p>
+        <p class="hint" id="kakao-status" aria-live="polite"></p>
+        <div id="kakao-owner" hidden>
+          <h3>스킬 주소</h3>
+          <p class="hint">챗봇 관리자센터에서 스킬을 등록할 때 URL 칸에 붙여넣는 주소입니다. <strong>이 주소를 아는 사람은 우리 유통사 앞으로 글을 넣을 수 있으니</strong> 다른 곳에 올리거나 보내지 마세요.</p>
+          <div class="row" style="margin-top:8px">
+            <input type="text" id="kakao-url" readonly aria-label="스킬 주소" style="flex:1; min-width:240px" spellcheck="false">
+            <button type="button" id="kakao-url-copy">주소 복사</button>
+            <button type="button" id="kakao-rotate">주소 만들기</button>
+          </div>
+          <p class="hint" id="kakao-url-hint"></p>
+          <label class="check" style="display:flex; gap:8px; font-size:14px; margin-top:12px"><input type="checkbox" id="kakao-enabled"> <span>수신 켜기 (끄면 채널로 온 글을 저장하지 않고, 식당에게는 "지금 접수가 되지 않습니다. 전화로 알려 주세요."라고 답합니다)</span></label>
+          <label class="field" style="margin-top:12px"><span>접수 답장 문구 (식당이 글을 보내면 바로 받는 답, 300자까지)</span><textarea id="kakao-reply" rows="2" maxlength="300" style="min-height:0"></textarea></label>
+          <div class="row" style="margin-top:8px">
+            <button type="button" id="kakao-reply-save">답장 문구 저장</button>
+            <button type="button" class="ghost" id="kakao-reply-reset">기본 문구로</button>
+            <span id="kakao-reply-msg" class="muted small" aria-live="polite"></span>
+          </div>
+        </div>
+        <h3>발신자</h3>
+        <p class="hint">채널로 글을 보낸 사람들입니다. 거래처를 잘못 지정했으면 여기서 바꾸세요. 주문이 아닌 발신자(광고·잘못 보낸 사람)는 차단하면 더 받지 않습니다. 받은 글 원문은 <span id="kakao-retention">90</span>일 뒤 서버에서 지워집니다.</p>
+        <div id="kakao-senders"></div>
+        <p class="error" id="kakao-error" hidden></p>
       </section>
       <section class="card">
         <h2>주문 읽는 방법</h2>
@@ -307,7 +351,7 @@
   </main>
 
   <footer class="wrap foot">
-    오더노트 · 카카오·ERP 직접 연동 없음(카톡 내보내기 붙여넣기 → 엑셀 업로드)<span id="foot-sep" hidden> · </span><span id="data-info"></span>
+    오더노트 · <span id="foot-note">카카오·ERP 직접 연동 없음(카톡 내보내기 붙여넣기 → 엑셀 업로드)</span><span id="foot-sep" hidden> · </span><span id="data-info"></span>
     <span id="legal-links" hidden> · <a href="web/legal/terms.html" target="_blank" rel="noopener">이용약관</a> · <a href="web/legal/privacy.html" target="_blank" rel="noopener">개인정보처리방침</a></span>
   </footer>
 

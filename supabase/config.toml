@@ -5,3 +5,8 @@ project_id = "ordernote"
 # AI 호출 함수: 로그인한 사용자의 JWT 가 있어야만 실행된다(플랫폼이 먼저 검사하고, 함수 안에서 한 번 더 확인한다).
 [functions.extract]
 verify_jwt = true
+
+# 카카오 채널 수신 함수: 카카오 서버는 Supabase 로그인 토큰을 보내지 않는다.
+# 플랫폼의 JWT 검사를 끄고, 주소에 든 유통사별 수신 토큰으로만 인증한다(함수 안에서 토큰의 해시를 DB 와 대조한다).
+[functions.kakao-in]
+verify_jwt = false

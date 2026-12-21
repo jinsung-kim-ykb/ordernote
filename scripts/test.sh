@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 전체 테스트를 차례로 돌린다:  bash scripts/test.sh
-#   - 항상: 엔진 정답셋, 작업공간, 동기화, 서버 함수(가짜 모델), 서버 함수용 복사본 확인
+#   - 항상: 엔진 정답셋, 작업공간, 동기화, 서버 함수(가짜 모델), 카카오 수신 함수(가짜 요청), 서버 함수용 복사본 확인
 #   - psql 이 있으면: DB 구조·RLS (TEST_DATABASE_URL — 기본 postgresql://ordernote_test:test@127.0.0.1:5432/postgres)
 #   - Playwright 가 있으면: 화면 테스트(서버 없는 모드 / 서버 모드). 서버 모드 화면 테스트는 psql 도 필요하다
 #   - python + rapidfuzz 가 있으면: CLI 정답셋
@@ -14,16 +14,24 @@ skip() { echo; echo "– 건너뜀: $1"; }
 run node web/eval.test.cjs
 run node web/store.test.cjs
 run node web/cloud.test.cjs
+run node web/inbound.test.cjs
 run node scripts/sync-shared.mjs --check
 run node --test tests/extract.test.mjs
+run node --test tests/kakao-in.test.mjs
 
 have_db=0
 if command -v psql >/dev/null 2>&1 && psql "${TEST_DATABASE_URL:-postgresql://ordernote_test:test@127.0.0.1:5432/postgres}" -Atc "select 1" >/dev/null 2>&1; then have_db=1; fi
-if [ "$have_db" = 1 ]; then run node --test tests/db.test.mjs; else skip "DB 테스트 (PostgreSQL 에 접속할 수 없음 — TEST_DATABASE_URL 을 지정하세요)"; fi
+if [ "$have_db" = 1 ]; then
+  run node --test tests/db.test.mjs
+  run node --test tests/kakao-db.test.mjs
+else skip "DB 테스트 (PostgreSQL 에 접속할 수 없음 — TEST_DATABASE_URL 을 지정하세요)"; fi
 
 if node -e "require('playwright')" >/dev/null 2>&1; then
   run node --test tests/e2e/local.e2e.mjs
-  if [ "$have_db" = 1 ]; then run node --test tests/e2e/app.e2e.mjs; else skip "서버 모드 화면 테스트 (PostgreSQL 필요)"; fi
+  if [ "$have_db" = 1 ]; then
+    run node --test tests/e2e/app.e2e.mjs
+    run node --test tests/e2e/kakao.e2e.mjs
+  else skip "서버 모드 화면 테스트 (PostgreSQL 필요)"; fi
 else
   skip "화면 테스트 (Playwright 없음 — npm install --no-save playwright && npx playwright install chromium)"
 fi

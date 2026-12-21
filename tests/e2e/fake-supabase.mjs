@@ -2,7 +2,7 @@
 //   - 정적 파일(이 저장소)을 그대로 내보내고, /web/config.js 만 이 서버 주소로 바꿔 준다
 //   - /auth/v1/*      가입·로그인·토큰 갱신·비밀번호 재설정 (GoTrue 가 주는 응답 모양만 흉내)
 //   - /rest/v1/rpc/*  진짜 PostgreSQL 에 진짜 마이그레이션(supabase/migrations)을 적용해 그 함수를 그대로 부른다 → RLS·RPC 는 실물
-//   - /functions/v1/* 따로 띄운 서버 함수(Deno)로 넘긴다
+//   - /functions/v1/* 따로 띄운 서버 함수(Deno)로 넘긴다. /functions/v1/kakao-in/<토큰> 은 Deno 가 없어도 함수의 알맹이를 그대로 돌려 받는다
 //   - /fake-anthropic/v1/messages  Claude API 흉내(가짜 응답). 실제 호출은 하지 않는다
 // 사용: import { startFakeSupabase } from "./fake-supabase.mjs"
 import http from "node:http";
@@ -10,6 +10,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { createTestDb, PgError, ROOT } from "../lib/pg.mjs";
+import { handleKakaoIn } from "../../supabase/functions/_shared/kakao-in-core.mjs";
 
 const MIME = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
   ".json": "application/json; charset=utf-8", ".csv": "text/csv; charset=utf-8", ".txt": "text/plain; charset=utf-8", ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", ".md": "text/markdown; charset=utf-8" };
@@ -21,7 +22,7 @@ export async function startFakeSupabase({ port = 0, autoconfirm = true, publisha
   const { publicKey, privateKey } = crypto.generateKeyPairSync("ec", { namedCurve: "P-256" });
   const kid = "test-key-1";
   const jwks = { keys: [{ ...publicKey.export({ format: "jwk" }), kid, alg: "ES256", use: "sig" }] };
-  const state = { autoconfirm, functionsUrl: null, anthropic: { calls: [], reply: null, status: 200 }, recovery: new Map(), refresh: new Map(), base: "" };
+  const state = { autoconfirm, functionsUrl: null, kakaoInUrl: null, kakaoEnv: {}, kakaoLogs: [], anthropic: { calls: [], reply: null, status: 200 }, recovery: new Map(), refresh: new Map(), base: "" };
 
   const signJwt = (user) => {
     const now = Math.floor(Date.now() / 1000);
@@ -131,8 +132,21 @@ export async function startFakeSupabase({ port = 0, autoconfirm = true, publisha
   }
 
   async function functions(req, res, url, raw) {
-    if (!state.functionsUrl) return send(res, 404, { error: "함수 서버가 떠 있지 않습니다" });
-    const target = state.functionsUrl + url.pathname.replace(/^\/functions\/v1\/[^/]+/, "") + url.search;
+    const name = (/^\/functions\/v1\/([^/]+)/.exec(url.pathname) || [])[1];
+    // 카카오 수신 함수: Deno 로 띄운 진짜 함수(index.ts)가 있으면 그쪽으로 넘기고(주소는 실제 플랫폼처럼 /kakao-in/<토큰>),
+    // 없으면 함수의 알맹이(kakao-in-core.mjs)를 이 서버 안에서 그대로 돌린다 — DB 함수 kakao_receive 는 어느 쪽이든 진짜다.
+    if (name === "kakao-in" && !state.kakaoInUrl) {
+      const out = await handleKakaoIn({
+        method: req.method, pathname: url.pathname, rawBody: raw ? raw.toString("utf8") : "", env: state.kakaoEnv,
+        log: (code) => state.kakaoLogs.push(code),
+        db: { receive: async (a) => db.rpcService("kakao_receive", { p_token_hash: a.tokenHash, p_sender_key: a.senderKey, p_text: a.text, p_kind: a.kind,
+          p_plusfriend_key: a.plusfriendKey, p_is_friend: a.isFriend, p_rate_per_min: a.ratePerMin }) },
+      });
+      return send(res, out.status, out.body);
+    }
+    const base = name === "kakao-in" ? state.kakaoInUrl : state.functionsUrl;
+    if (!base) return send(res, 404, { error: "함수 서버가 떠 있지 않습니다" });
+    const target = base + (name === "kakao-in" ? url.pathname.replace(/^\/functions\/v1/, "") : url.pathname.replace(/^\/functions\/v1\/[^/]+/, "")) + url.search;
     const headers = { ...req.headers }; delete headers.host; delete headers["content-length"];
     const r = await fetch(target, { method: req.method, headers, body: ["GET", "HEAD"].includes(req.method) ? undefined : raw });
     const h = {}; r.headers.forEach((v, k) => { if (!["content-encoding", "transfer-encoding", "content-length"].includes(k)) h[k] = v; });
@@ -190,6 +204,9 @@ export async function startFakeSupabase({ port = 0, autoconfirm = true, publisha
       return `${state.base}/#access_token=${s.access_token}&expires_in=3600&expires_at=${s.expires_at}&refresh_token=${s.refresh_token}&token_type=bearer&type=recovery`;
     },
     setFunctionsUrl(u) { state.functionsUrl = u; },
+    /** 카카오 수신 함수(kakao-in)를 Deno 로 따로 띄웠을 때 그 주소. 안 주면 함수의 알맹이를 이 서버 안에서 돌린다. */
+    setKakaoInUrl(u) { state.kakaoInUrl = u; },
+    kakaoLogs: state.kakaoLogs,
     /** 서버 함수(Deno)에 넘길 환경변수. Anthropic 호출은 이 서버의 가짜 응답으로 간다. */
     functionEnv(extra = {}) {
       return { SUPABASE_URL: state.base, SUPABASE_PUBLISHABLE_KEY: publishableKey, SUPABASE_SECRET_KEY: secretKey, SUPABASE_JWKS: JSON.stringify(jwks),

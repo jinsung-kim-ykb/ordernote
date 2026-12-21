@@ -30,6 +30,12 @@
     owner_must_delete_org: "대표는 유통사를 먼저 삭제해야 계정을 지울 수 있습니다.",
     confirm_mismatch: "유통사 이름이 일치하지 않습니다.",
     too_large: "데이터가 너무 큽니다.",
+    // 카카오톡 채널 수신
+    not_editor: "오늘 작업을 편집 중인 사람만 받은 주문을 가져올 수 있습니다.",
+    sender_not_found: "그 발신자를 찾지 못했습니다.",
+    invalid_reply: "답장 문구를 1~300자로 적어 주세요.",
+    no_token: "스킬 주소를 먼저 만들어 주세요.",
+    too_many: "한 번에 가져올 수 있는 건수를 넘었습니다. 나눠서 가져와 주세요.",
     // 로그인(Auth)
     invalid_credentials: "이메일 또는 비밀번호가 맞지 않습니다.",
     email_not_confirmed: "이메일 확인이 아직 안 됐습니다. 받은 메일의 링크를 눌러 주세요.",
@@ -120,6 +126,17 @@
       saveSession: (expected, data, client) => rpc("save_session", { p_expected: expected, p_data: data, p_client: client }),
       touchState: (client, claim, force) => rpc("touch_state", { p_client: client, p_claim: !!claim, p_force: !!force }),
       releaseSession: (client) => rpc("release_session", { p_client: client }),
+      // 카카오톡 채널로 받은 주문(2단계). 받은 글은 서버 함수 kakao-in 이 저장하고, 화면은 보고 가져가기만 한다.
+      kakaoSettings: () => rpc("kakao_settings"),
+      kakaoRotateToken: () => rpc("kakao_rotate_token"),
+      kakaoUpdateSettings: (enabled, reply) => rpc("kakao_update_settings", { p_enabled: enabled ?? null, p_reply: reply ?? null }),
+      kakaoPendingCount: () => rpc("kakao_pending_count"),
+      kakaoPending: (limit) => rpc("kakao_pending", { p_limit: limit || 200 }),
+      kakaoTake: (client, ids) => rpc("kakao_take", { p_client: client, p_ids: ids }),
+      kakaoAssignSender: (senderId, clientName) => rpc("kakao_assign_sender", { p_sender: senderId, p_client: clientName || "" }),
+      kakaoBlockSender: (senderId, blocked) => rpc("kakao_block_sender", { p_sender: senderId, p_blocked: blocked !== false }),
+      kakaoForgetSender: (senderId) => rpc("kakao_forget_sender", { p_sender: senderId }),
+      kakaoSenders: () => rpc("kakao_senders"),
       /** AI 해석(서버 함수 extract). 주문 원문·거래처·날짜만 보낸다 — 프롬프트는 서버가 만든다. 키는 서버에만 있다. */
       async extract(payload) {
         let res;
