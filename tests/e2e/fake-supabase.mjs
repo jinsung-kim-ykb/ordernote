@@ -5,6 +5,7 @@
 //   - /functions/v1/* 따로 띄운 서버 함수(Deno)로 넘긴다. /functions/v1/kakao-in/<토큰> 은 Deno 가 없어도 함수의 알맹이를 그대로 돌려 받는다
 //                     (3단계) 받은 글을 저장한 뒤 자동 처리의 알맹이(auto-core.mjs · ai-core.mjs)를 뒤에서 돌리고, /functions/v1/auto-process 도 여기서 돌린다
 //                     (4단계) /functions/v1/ecount 도 여기서 돌린다(이카운트 서버 함수의 알맹이 ecount-core.mjs). 이카운트는 ecount.env 가 가리키는 가짜 서버로만 부른다
+//                     (5단계) /functions/v1/notify 도 여기서 돌린다(알림톡 서버 함수의 알맹이 notify-core.mjs). 솔라피는 notify.env 가 가리키는 가짜 발송 서버로만 부른다
 //   - /fake-anthropic/v1/messages  Claude API 흉내(가짜 응답). 실제 호출은 하지 않는다
 // 사용: import { startFakeSupabase } from "./fake-supabase.mjs"
 import http from "node:http";
@@ -17,6 +18,7 @@ import { publicSummary, runAuto } from "../../supabase/functions/_shared/auto-co
 import { createAiInterpreter } from "../../supabase/functions/_shared/ai-core.mjs";
 import { makeCallModel } from "../../supabase/functions/_shared/anthropic-call.mjs";
 import { ecountDb, handleEcount, MAX_REQUEST_BYTES as ECOUNT_MAX_BYTES } from "../../supabase/functions/_shared/ecount-core.mjs";
+import { handleNotify, MAX_REQUEST_BYTES as NOTIFY_MAX_BYTES, notifyDb } from "../../supabase/functions/_shared/notify-core.mjs";
 
 const MIME = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
   ".json": "application/json; charset=utf-8", ".csv": "text/csv; charset=utf-8", ".txt": "text/plain; charset=utf-8", ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", ".md": "text/markdown; charset=utf-8" };
@@ -32,7 +34,9 @@ export async function startFakeSupabase({ port = 0, autoconfirm = true, publisha
     // 서버 자동 처리(3단계): 수신 함수가 글을 저장한 뒤 뒤에서 돈다. interpreter = AI 해석기(없으면 기본 규칙만), runs = 돌고 있는(돌았던) 실행들
     auto: { enabled: true, interpreter: undefined, hasKey: true, env: {}, logs: [], runs: [], results: [] },
     // 이카운트 서버 함수(4단계): env = 그 함수의 환경변수(비밀값·가짜 이카운트 서버 주소·호출 간격), responses = 브라우저로 나간 응답들(인증 정보가 섞였는지 테스트가 훑는다)
-    ecount: { env: {}, logs: [], responses: [] } };
+    ecount: { env: {}, logs: [], responses: [] },
+    // 알림톡 서버 함수(5단계): env = 그 함수의 환경변수(비밀값·가짜 발송 서버 주소), requests = 브라우저가 보낸 요청들(번호·글을 실어 보내지 않는지), responses = 브라우저로 나간 응답들
+    notify: { env: {}, logs: [], requests: [], responses: [] } };
 
   // 자동 처리의 알맹이(auto-core.mjs)가 쓰는 DB 함수 묶음 — 서버 함수(auto-deno.ts)와 같은 함수를 서버 전용 역할로 부른다
   const autoDb = {
@@ -219,6 +223,26 @@ export async function startFakeSupabase({ port = 0, autoconfirm = true, publisha
       state.ecount.responses.push(text);
       return send(res, status, text);
     }
+    // 알림톡 함수(notify): 이카운트 함수와 같은 방식 — Deno 로 띄운 진짜 함수가 있으면 그쪽으로, 없으면 알맹이(notify-core.mjs)를 이 서버 안에서 돌린다.
+    if (name === "notify") {
+      let status, text;
+      if (state.notifyUrl) {
+        const headers = { ...req.headers }; delete headers.host; delete headers["content-length"];
+        const r = await fetch(state.notifyUrl + "/", { method: req.method, headers, body: ["GET", "HEAD"].includes(req.method) ? undefined : raw });
+        status = r.status; text = await r.text();
+      } else {
+        if (req.method !== "POST") return send(res, 405, { error: "method_not_allowed" });
+        const claims = verifyJwt((req.headers.authorization || "").replace(/^Bearer\s+/i, ""));
+        if (!claims) return send(res, 401, { error: "unauthorized" });
+        let body = null;
+        if (raw && raw.length <= NOTIFY_MAX_BYTES) { try { body = JSON.parse(raw.toString("utf8")); } catch { body = null; } }
+        const out = await handleNotify({ body, userId: claims.sub, db: notifyDb(async (fn, args) => db.rpcService(fn, args)), fetchImpl: fetch, env: state.notify.env, log: (code) => state.notify.logs.push(code) });
+        status = out.status; text = JSON.stringify(out.body);
+      }
+      state.notify.requests.push(raw ? raw.toString("utf8") : "");
+      state.notify.responses.push(text);
+      return send(res, status, text);
+    }
     const base = name === "kakao-in" ? state.kakaoInUrl : state.functionsUrl;
     if (!base) return send(res, 404, { error: "함수 서버가 떠 있지 않습니다" });
     const target = base + (name === "kakao-in" ? url.pathname.replace(/^\/functions\/v1/, "") : url.pathname.replace(/^\/functions\/v1\/[^/]+/, "")) + url.search;
@@ -294,6 +318,10 @@ export async function startFakeSupabase({ port = 0, autoconfirm = true, publisha
     setEcountUrl(u) { state.ecountUrl = u; },
     /** 이카운트 함수의 환경변수(ecount.env)와 로그·브라우저로 나간 응답. */
     ecount: state.ecount,
+    /** 알림톡 함수(notify)를 Deno 로 따로 띄웠을 때 그 주소. 안 주면 함수의 알맹이를 이 서버 안에서 돌린다. */
+    setNotifyUrl(u) { state.notifyUrl = u; },
+    /** 알림톡 함수의 환경변수(notify.env)와 로그·브라우저가 보낸 요청·브라우저로 나간 응답. */
+    notify: state.notify,
     /** 서버 자동 처리(3단계) 설정과 기록. auto.enabled = false 면 2단계처럼 쌓아 두기만 한다. auto.interpreter 에 AI 해석기를 넣는다. */
     auto: state.auto,
     autoDb,

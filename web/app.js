@@ -218,7 +218,7 @@ function showView(name) {
   showError("");
   if (name === "items") renderItems();
   if (name === "clients") renderClients();
-  if (name === "history") { renderHistory(); state.server?.inbound?.renderUsage?.(); state.server?.ecount?.renderHistory(); }   // 서버 모드: 오늘 AI 사용량(호출 수·상한), 이카운트 전송 이력
+  if (name === "history") { renderHistory(); state.server?.inbound?.renderUsage?.(); state.server?.ecount?.renderHistory(); state.server?.notify?.renderHistory(); }   // 서버 모드: 오늘 AI 사용량(호출 수·상한), 이카운트 전송 이력, 알림톡 발송 이력
   if (name === "settings") renderSettings();
   if (name === "inbox") { renderEngineLine(); state.server?.inbound?.refresh(); }   // 서버 모드: 카카오 채널로 받은 주문 건수 확인
   renderBanners();
@@ -492,6 +492,7 @@ function render(res) {
   renderPicking(res);
   renderDetail(res);
   state.server?.ecount?.render();              // 서버 모드: 확정한 뒤에만 "이카운트로 보내기"가 보인다(web/ecount-ui.js)
+  state.server?.notify?.render();              // 서버 모드: 확정한 뒤에만 "확인서 알림톡 보내기"가 보인다(web/notify-ui.js)
 }
 
 function table(headers, rows, rowClass = () => "", stack = false) {
@@ -534,7 +535,7 @@ function renderConfirm(res, confs) {
   $("#tab-confirm").textContent = `거래처 확인서 (${done}/${list.length})`;
   panel.innerHTML = `<p class="hint">거래처 카톡에 그대로 붙여넣는 확인 문구입니다. 복사하면 '보냄'으로 표시되고 다음 거래처로 넘어갑니다. 보낸 뒤 내용이 바뀌면 '다시 보내기'로 표시됩니다. (알림톡 자동 발송은 비즈니스 채널 심사 후)</p>
     <div class="confirm-grid">${list.map((c, i) => `
-    <article class="confirm ${status(c) === "sent" ? "sent" : ""}" id="confirm-card-${i}">
+    <article class="confirm ${status(c) === "sent" ? "sent" : ""}" id="confirm-card-${i}" data-client="${esc(c.client)}">
       <header><strong>${esc(c.client)}</strong>${c.pending ? `<span class="badge warn">확인 중 ${c.pending}</span>` : ""}${status(c) === "changed" ? `<span class="badge add">바뀜 — 다시 보내기</span>` : ""}
         <label><input type="checkbox" data-sent="${esc(c.client)}" ${status(c) === "sent" ? "checked" : ""} ${state.readOnly ? "disabled" : ""}> 보냄</label>
         <button type="button" class="ghost small" data-copy="${i}">복사</button></header>
@@ -1176,6 +1177,7 @@ function renderSettings() {
   state.server?.renderAccount();
   state.server?.inbound?.renderSettings();     // 서버 모드: 카카오톡 채널 수신 설정(web/inbound-ui.js)
   state.server?.ecount?.renderSettings();      // 서버 모드: 이카운트 연결 설정(web/ecount-ui.js)
+  state.server?.notify?.renderSettings();      // 서버 모드: 확인서 알림톡 연결 설정(web/notify-ui.js)
 }
 
 function renderTemplateSettings() {
@@ -1520,7 +1522,19 @@ const serverHooks = {
   parseInput: () => parseInput(), process: (opts) => process(opts), effectiveEngine: () => effectiveEngine(),
   // 서버가 이미 읽어 둔 결과를 AI 캐시(session.extracted)에 넣을 때 쓰는 이름 — 캐시 키에 들어간다
   aiEngineName: () => aiEngineName(),
+  // 알림톡이 안 된 거래처(web/notify-ui.js): 그 거래처의 확인서(복사해서 카톡에 붙여넣는 글)로 바로 간다
+  showConfirmCard: (client) => showConfirmCard(client),
 };
+
+/** 주문 처리 화면의 "거래처 확인서" 탭을 열고 그 거래처의 확인서로 간다(복사 버튼에 초점). */
+function showConfirmCard(client) {
+  if (state.view !== "inbox") showView("inbox");
+  $("#tab-confirm").click();
+  const card = $$('[data-panel="confirm"] article.confirm').find((a) => a.dataset.client === client);
+  if (!card) return;
+  card.scrollIntoView({ block: "center" });
+  card.querySelector("[data-copy]")?.focus();
+}
 
 /** 오늘 작업을 다른 창이 편집 중이면 주문 처리 화면을 읽기 전용으로 바꾼다(보기·내려받기는 그대로). */
 function setReadOnly(flag) {
@@ -1532,6 +1546,7 @@ function setReadOnly(flag) {
   if (state.readOnly && $("#resolve-dialog").open) $("#resolve-dialog").close();
   state.server?.inbound?.render();             // 읽기 전용이면 받은 주문 가져오기를 막는다
   state.server?.ecount?.render();              // 읽기 전용이면 이카운트로 보내기도 막는다
+  state.server?.notify?.render();              // 읽기 전용이면 알림톡 보내기도 막는다
   if (changed && state.ws && !GATE_VIEWS.includes(state.view)) { parseInput(); if (state.result) render(state.result); }
 }
 

@@ -181,6 +181,28 @@
         }
         throw new CloudError("network", String(res.error.message || ""), { network: true });
       },
+      // 확인서를 알림톡으로 보내기(5단계). 솔라피는 서버 함수 notify 만 부른다 — 브라우저는 솔라피를 직접 부르지 않고, 키는 다시 내려오지 않는다.
+      // 브라우저는 "어느 날 확정분의 어느 거래처"만 고른다. 받는 번호와 글은 서버가 저장된 데이터에서 직접 가져온다.
+      notifySettings: () => rpc("notify_settings"),
+      notifyDisconnect: () => rpc("notify_disconnect"),
+      notifyResume: () => rpc("notify_resume"),
+      notifyResolveUnknown: (id, went) => rpc("notify_resolve_unknown", { p_id: id, p_went: !!went }),
+      notifyHistory: (limit) => rpc("notify_history", { p_limit: limit || 30 }),
+      /** 서버 함수 notify: { action: "connect" | "test" | "preview" | "send", … }. 2xx 가 아니면 서버가 준 오류 이름으로 던진다(why = 틀린 칸의 이름). */
+      async notify(payload) {
+        let res;
+        try { res = await sb.functions.invoke("notify", { body: payload }); }
+        catch (e) { throw new CloudError("network", String((e && e.message) || e), { network: true }); }
+        if (!res.error) return res.data;
+        const ctx = res.error.context;
+        if (ctx && typeof ctx.status === "number") {
+          let body = null;
+          try { body = await ctx.json(); } catch { body = null; }
+          const code = body && typeof body.error === "string" && /^[a-z_]+$/.test(body.error) ? body.error : ctx.status === 401 ? "unauthorized" : ctx.status === 404 ? "not_found" : "server_error";
+          throw new CloudError(code, code, { status: ctx.status, why: body && typeof body.why === "string" ? body.why : "" });
+        }
+        throw new CloudError("network", String(res.error.message || ""), { network: true });
+      },
       /** AI 해석(서버 함수 extract). 주문 원문·거래처·날짜만 보낸다 — 프롬프트는 서버가 만든다. 키는 서버에만 있다. */
       async extract(payload) {
         let res;
