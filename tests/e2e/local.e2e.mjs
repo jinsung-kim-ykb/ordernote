@@ -61,16 +61,26 @@ test("서버 설정이 없으면 로그인 없이 지금처럼 동작한다 (샘
   assert.equal(await page.textContent("#k-orders"), "20건");
   assert.equal(await page.textContent("#ws-name"), "테스트유통");
   // 서버 모드에서만 쓰는 것들은 보이지도, 불러오지도 않는다
-  for (const sel of ["#sync-status", "#lock-banner", "#conflict-banner", "#legal-links", "#kakao-in", "#kakao-assign"]) assert.equal(await page.isVisible(sel), false, sel);
+  for (const sel of ["#sync-status", "#lock-banner", "#conflict-banner", "#legal-links", "#kakao-in", "#kakao-assign", "#ecount-env", "#ecount-send", "#ecount-dialog"]) assert.equal(await page.isVisible(sel), false, sel);
+  // 이카운트 엑셀·복사는 지금처럼 있다. 납품분을 확정해도 "이카운트로 보내기"는 서버 모드에서만 보인다
+  assert.equal(await page.isVisible("#dl-erp"), true);
+  assert.equal(await page.isVisible("#copy-erp"), true);
+  await page.click("#confirm-day");
+  await page.waitForFunction(() => /확정했어요/.test(document.querySelector("#progress").textContent));
+  assert.equal(await page.isVisible("#ecount-send"), false, "이카운트로 보내기는 서버 모드에서만");
+  await page.click('#nav button[data-view="history"]');
+  assert.equal(await page.isVisible("#ecount-history"), false);
   await page.click('#nav button[data-view="settings"]');
   assert.equal(await page.isVisible("#account-card"), false);
   assert.equal(await page.isVisible("#kakao-card"), false, "카카오 채널 수신 설정은 서버 모드에서만");
+  assert.equal(await page.isVisible("#ecount-card"), false, "이카운트 연결 설정은 서버 모드에서만");
+  assert.equal(await page.isVisible("#s-warehouse"), true, "이카운트 업로드(엑셀)의 출하창고 코드는 그대로");
   assert.equal(await page.isVisible("#s-reset"), true);
   assert.equal((await page.textContent("#engine-llm-title")).trim(), "AI 해석 (Anthropic API 키 필요)");
   await page.click('#engine-choice button[data-engine="llm"]');
   assert.equal(await page.isVisible("#s-key"), true, "서버 없는 모드에서는 지금처럼 API 키를 직접 넣는다");
   await page.click('#engine-choice button[data-engine="rule"]');
-  assert.ok(!requested.some((p) => /supabase|account\.js|inbound/.test(p)), `서버 모드 파일을 불러옴: ${requested.filter((p) => /supabase|account\.js|inbound/.test(p))}`);
+  assert.ok(!requested.some((p) => /supabase|account\.js|inbound|ecount-ui/.test(p)), `서버 모드 파일을 불러옴: ${requested.filter((p) => /supabase|account\.js|inbound|ecount-ui/.test(p))}`);
   // 저장은 이 브라우저(localStorage)에
   await page.waitForFunction(() => !!localStorage.getItem("ordernote.workspace.v1"));
   assert.deepEqual(await page.evaluate(() => Object.keys(localStorage).filter((k) => !k.startsWith("ordernote.workspace.v1"))), []);

@@ -260,6 +260,24 @@ body.readonly #kakao-in-import, body.readonly #kakao-assign { display: none !imp
 .kakao-pick { align-items: flex-end; }
 .kakao-pick select, .kakao-pick input { min-width: 200px; }
 tr.excluded-row td { color: var(--muted); }
+/* 이카운트에 직접 입력(4단계): 화면 위의 "테스트 서버" 표시 · 보내기 미리보기와 결과 · 전송 이력 */
+#ecount-env { white-space: nowrap; font-weight: 600; }
+#ecount-env[hidden] { display: none; }
+body.readonly #ecount-send { display: none !important; }
+#ecount-dialog { max-width: min(760px, calc(100vw - 32px)); }
+#ec-body { display: grid; gap: 10px; max-height: min(60vh, 520px); overflow: auto; }
+#ec-body .banner { margin: 0; }
+.ec-summary { margin: 0; font-size: 15px; }
+.ec-table td { vertical-align: top; }
+.ec-excluded { border: 1px solid var(--warn-border); background: var(--warn-bg); color: var(--warn-text); border-radius: 8px; padding: 10px 12px; font-size: 14px; }
+.ec-excluded ul { margin: 6px 0 0; padding-left: 18px; }
+.ec-excluded .muted { color: inherit; opacity: 0.85; }
+.ec-resend { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; white-space: nowrap; }
+.ec-resolve { display: inline-flex; gap: 6px; align-items: center; }
+.ec-hist-slip { font-size: 13.5px; padding: 2px 0; }
+.warn-text { color: var(--warn-text); font-weight: 600; }
+#ecount-card .banner { margin: 10px 0 0; }
+#ecount-history h3 { margin: 22px 0 0; font-size: 15px; }
 
 /* ---------- 인쇄: 선택한 패널만 */
 @media print {

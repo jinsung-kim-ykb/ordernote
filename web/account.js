@@ -62,6 +62,9 @@ export async function initServer(app) {
   // 카카오톡 채널로 받은 주문(가져오기·발신자 지정·수신 설정). 없어도 나머지는 그대로 동작한다.
   try { const { createInbound } = await import("./inbound-ui.js"); server.inbound = createInbound(app, server); }
   catch { server.inbound = null; }
+  // 이카운트에 직접 입력(연결 설정·보내기 미리보기·전송 이력). 없어도 나머지는 그대로 동작한다.
+  try { const { createEcountUi } = await import("./ecount-ui.js"); server.ecount = createEcountUi(app, server); }
+  catch { server.ecount = null; }
   const safeStorage = (() => { try { localStorage.getItem("x"); return localStorage; } catch { return null; } })();
   // 마지막으로 연 유통사(이름·역할). 인터넷이 끊긴 채로 열었을 때 임시 저장을 찾는 데 쓴다. 비밀값은 없다.
   const LAST_KEY = "ordernote.cloud.last";
@@ -195,6 +198,7 @@ export async function initServer(app) {
     if (!r.ws.settings.onboarded) showOnboard();
     else await app.openWorkspace(r.ws);
     server.inbound?.start().catch(() => { /* 받은 주문 확인 실패가 화면을 막지 않게 */ });
+    server.ecount?.start().catch(() => { /* 이카운트 연결 상태 확인 실패가 화면을 막지 않게 */ });
   }
 
   // ------------------------------------------------------------ 시작 화면(서버 작업공간이 비어 있을 때) · 기존 데이터 올리기
@@ -242,6 +246,7 @@ export async function initServer(app) {
     server.me = null;
     if (server.sync) { server.sync.stop(); server.sync = null; }
     server.inbound?.stop();
+    server.ecount?.stop();
     $("#sync-status").hidden = true;
     $("#conflict-banner").hidden = true;
     $("#lock-banner").hidden = true;

@@ -19,6 +19,8 @@
         <button type="button" data-view="history">기록</button>
         <button type="button" data-view="settings">설정</button>
       </nav>
+      <!-- 이카운트 테스트 서버에 연결된 동안 계속 보인다(서버 모드에서만) -->
+      <span id="ecount-env" class="badge warn" hidden>이카운트: 테스트 서버</span>
       <span id="sync-status" class="sync" role="status" aria-live="polite" hidden></span>
     </div>
   </header>
@@ -176,6 +178,8 @@
           <button type="button" id="dl-tpl" hidden>내 서식 배송표</button>
           <button type="button" id="dl-erp">이카운트 업로드 엑셀</button>
           <button type="button" id="copy-erp">이카운트 붙여넣기용 복사</button>
+          <!-- 서버 모드에서 이카운트를 연결했고, 납품분을 확정한 뒤에만 보인다 -->
+          <button type="button" id="ecount-send" hidden>이카운트로 보내기</button>
           <button type="button" id="dl-csv">확인할 줄 CSV</button>
           <span class="spacer"></span>
           <span id="confirm-state" class="muted small"></span>
@@ -235,6 +239,13 @@
         <p class="hint" id="ai-usage" aria-live="polite" hidden></p>
         <div id="history-kpis"></div>
         <div id="history-table"></div>
+        <!-- 이카운트 전송 이력(서버 모드에서 이카운트로 보낸 적이 있을 때만 보인다) -->
+        <div id="ecount-history" hidden>
+          <h3>이카운트 전송 이력</h3>
+          <p class="hint">언제 누가 몇 건을 보냈고 전표번호가 무엇인지입니다. <strong>보냈는지 알 수 없음</strong>은 이카운트의 응답을 받지 못한 전표입니다 — 오더노트는 다시 보내지 않습니다. 이카운트 화면에서 그 전표가 있는지 확인한 뒤 눌러 주세요.</p>
+          <div id="ecount-history-list"></div>
+          <p class="error" id="ecount-history-error" hidden></p>
+        </div>
       </section>
     </section>
 
@@ -278,7 +289,7 @@
           </div>
         </div>
         <div id="delete-box" hidden>
-          <p class="hint">유통사의 <strong>품목 사전·거래처·기록·오늘 작업·직원 목록·AI 호출 기록·카카오톡 채널로 받은 주문과 발신자가 서버에서 전부 지워지고 되돌릴 수 없습니다.</strong> 직원들도 더 이상 볼 수 없게 됩니다. 필요하면 아래 "백업 파일 저장"을 먼저 받아 두세요. 확인을 위해 유통사 이름을 그대로 적어 주세요.</p>
+          <p class="hint">유통사의 <strong>품목 사전·거래처·기록·오늘 작업·직원 목록·AI 호출 기록·카카오톡 채널로 받은 주문과 발신자·이카운트 연결(인증키)과 전송 이력이 서버에서 전부 지워지고 되돌릴 수 없습니다.</strong> (이카운트에 이미 만들어진 전표는 지워지지 않습니다.) 직원들도 더 이상 볼 수 없게 됩니다. 필요하면 아래 "백업 파일 저장"을 먼저 받아 두세요. 확인을 위해 유통사 이름을 그대로 적어 주세요.</p>
           <div class="row" style="align-items:flex-end; margin-top:8px">
             <label class="field" style="flex:1; max-width:280px"><span>유통사 이름 다시 입력</span><input type="text" id="org-delete-confirm" maxlength="40" autocomplete="off"></label>
             <button type="button" class="danger" id="org-delete">유통사 데이터 전부 지우고 탈퇴</button>
@@ -345,6 +356,36 @@
           <p class="hint" style="margin:0">이카운트 "판매입력 → 웹자료올리기" 서식의 공통 골격(일자·순번·거래처코드·…·적요)으로 만듭니다. 거래처코드와 품목코드는 거래처·품목 사전의 ERP코드(없으면 품목코드)를 씁니다. 단가·공급가액은 비워 두니 이카운트에서 채우세요.</p>
         </div>
       </section>
+      <!-- 이카운트에 직접 입력 (서버 모드에서만 보인다. 연결 설정은 대표만) -->
+      <section class="card" id="ecount-card" hidden>
+        <h2>이카운트에 직접 입력</h2>
+        <p class="hint">납품분을 확정한 뒤 <strong>이카운트로 보내기</strong>를 누르면, 미리보기를 거쳐 판매입력 전표가 만들어집니다. 줄은 위 "이카운트 업로드" 엑셀과 같은 규칙으로 만들고, 출하창고 코드도 위 칸의 것을 씁니다. 이카운트 코드가 없는 거래처·품목의 줄은 보내지 않습니다. 연결하는 순서는 <a href="https://github.com/jinsung-kim-ykb/ordernote/blob/main/docs/ECOUNT_SETUP.md" target="_blank" rel="noopener">이카운트 연결 안내</a>에 있습니다. 엑셀 업로드·붙여넣기는 지금처럼 그대로 쓸 수 있습니다.</p>
+        <p class="hint" id="ecount-status" aria-live="polite"></p>
+        <div id="ecount-halt" class="banner warn" hidden>
+          <span id="ecount-halt-text"></span>
+          <button type="button" class="small" id="ecount-resume">확인했어요 — 다시 켜기</button>
+        </div>
+        <div id="ecount-owner" hidden>
+          <div class="grid-2" style="margin-top:8px">
+            <label class="field"><span>회사코드</span><input type="text" id="ecount-com" maxlength="20" autocomplete="off" spellcheck="false"></label>
+            <label class="field"><span>사용자 ID</span><input type="text" id="ecount-user" maxlength="60" autocomplete="off" spellcheck="false"></label>
+            <label class="field"><span>API 인증키 <span class="muted" id="ecount-key-state"></span></span><input type="password" id="ecount-key" maxlength="200" autocomplete="new-password" spellcheck="false"></label>
+            <div class="field"><span>보낼 곳</span>
+              <label class="check" style="display:flex; gap:8px; font-size:14px"><input type="radio" name="ecount-env" value="test" checked> <span>테스트 서버 (이카운트가 연동 시험용으로 둔 서버 — 처음에는 여기로)</span></label>
+              <label class="check" style="display:flex; gap:8px; font-size:14px"><input type="radio" name="ecount-env" value="prod"> <span>실서버 — <strong>실제 장부에 전표가 생깁니다</strong></span></label>
+            </div>
+          </div>
+          <label class="check" style="display:flex; gap:8px; font-size:14px; margin-top:10px"><input type="checkbox" id="ecount-itemmode"> <span>품목 사전의 <strong>품목코드가 이카운트 품목코드와 같습니다</strong> — "이카운트 코드" 칸이 빈 품목은 품목코드로 보냅니다. (끄면 "이카운트 코드" 칸에 적은 품목만 보냅니다. 품목 사전을 이카운트에서 내보내 만들었을 때만 켜세요.)</span></label>
+          <div class="row" style="margin-top:10px">
+            <button type="button" id="ecount-save">연결 저장</button>
+            <button type="button" id="ecount-test">연결 시험</button>
+            <button type="button" class="ghost danger" id="ecount-disconnect">연결 지우기</button>
+            <span id="ecount-msg" class="muted small" aria-live="polite"></span>
+          </div>
+          <p class="hint">인증키는 서버에 암호화해서 저장하고, 이 화면으로 다시 내려오지 않습니다(끝 네 글자만 보입니다). <strong>연결 시험</strong>은 로그인까지만 해 보고 전표를 만들지 않습니다. 이카운트는 로그인을 10분에 한 번만 받는 것으로 알려져 있어, 인증키를 틀리게 넣었으면 고친 뒤 10분쯤 기다려야 다시 시험할 수 있습니다. <strong>연결 지우기</strong>를 누르면 저장된 인증키도 지워집니다(전송 이력은 남습니다).</p>
+        </div>
+        <p class="error" id="ecount-error" hidden></p>
+      </section>
       <section class="card">
         <h2>백업</h2>
         <p class="hint"><span id="backup-hint">모든 데이터는 이 주소·이 브라우저에만 있습니다. 브라우저 데이터를 지우거나 PC를 바꾸면 사라지니 백업 파일을 받아 두세요(카톡 '나와의 채팅'에 보내 두면 폰에서도 꺼낼 수 있습니다).</span> <span id="storage-status"></span> <span id="backup-status"></span></p>
@@ -365,6 +406,21 @@
     오더노트 · <span id="foot-note">카카오·ERP 직접 연동 없음(카톡 내보내기 붙여넣기 → 엑셀 업로드)</span><span id="foot-sep" hidden> · </span><span id="data-info"></span>
     <span id="legal-links" hidden> · <a href="web/legal/terms.html" target="_blank" rel="noopener">이용약관</a> · <a href="web/legal/privacy.html" target="_blank" rel="noopener">개인정보처리방침</a></span>
   </footer>
+
+  <!-- 이카운트로 보내기: 미리보기 → 확인 → 결과 (서버 모드에서만 쓴다) -->
+  <dialog id="ecount-dialog" aria-labelledby="ec-title">
+    <div class="dlg">
+      <div class="row between"><h3 id="ec-title">이카운트로 보내기</h3><span id="ec-env" class="badge warn"></span></div>
+      <div id="ec-body" aria-live="polite"></div>
+      <p class="error" id="ec-error" hidden></p>
+      <div class="btns">
+        <button type="button" class="left" id="ec-excel" hidden>실패한 거래처 엑셀로 내려받기</button>
+        <span id="ec-progress" class="muted small" aria-live="polite"></span>
+        <button type="button" class="ghost" id="ec-close">닫기</button>
+        <button type="button" class="primary" id="ec-go" hidden>보내기</button>
+      </div>
+    </div>
+  </dialog>
 
   <!-- 확인 큐 해결 -->
   <dialog id="resolve-dialog" aria-labelledby="rd-title">
@@ -404,6 +460,7 @@
   <script src="web/core.js"></script>
   <script src="web/kakao.js"></script>
   <script src="web/store.js"></script>
+  <script src="web/ecount.js"></script>
   <script src="web/cloud.js"></script>
   <script src="web/demo.js"></script>
   <script type="module" src="web/app.js"></script>

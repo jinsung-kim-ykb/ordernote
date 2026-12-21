@@ -9,6 +9,7 @@
 const ON = window.OrderNote;
 const Kakao = window.OrderNoteKakao;
 const Store = window.OrderNoteStore;
+const Ecount = window.OrderNoteEcount;
 const CONFIG = window.ORDERNOTE_CONFIG || {};
 const IN_CLAUDE = typeof window.claude?.use === "function";
 const DEMO_MODE = new URLSearchParams(location.search).has("demo");
@@ -216,7 +217,7 @@ function showView(name) {
   showError("");
   if (name === "items") renderItems();
   if (name === "clients") renderClients();
-  if (name === "history") { renderHistory(); state.server?.inbound?.renderUsage?.(); }   // 서버 모드: 오늘 AI 사용량(호출 수·상한)
+  if (name === "history") { renderHistory(); state.server?.inbound?.renderUsage?.(); state.server?.ecount?.renderHistory(); }   // 서버 모드: 오늘 AI 사용량(호출 수·상한), 이카운트 전송 이력
   if (name === "settings") renderSettings();
   if (name === "inbox") { renderEngineLine(); state.server?.inbound?.refresh(); }   // 서버 모드: 카카오 채널로 받은 주문 건수 확인
   renderBanners();
@@ -502,6 +503,7 @@ function render(res) {
   renderConfirm(res, confs);
   renderPicking(res);
   renderDetail(res);
+  state.server?.ecount?.render();              // 서버 모드: 확정한 뒤에만 "이카운트로 보내기"가 보인다(web/ecount-ui.js)
 }
 
 function table(headers, rows, rowClass = () => "", stack = false) {
@@ -948,32 +950,20 @@ function downloadXlsx() {
   });
 }
 
-// 이카운트 "판매입력 → 웹자료올리기" 서식의 공통 골격. 같은 거래처 = 같은 순번(한 전표), 거래유형 11(과세매출), 단가·금액은 비움.
-const ECOUNT_HEAD = ["일자", "순번", "거래처코드", "거래처명", "담당자", "출하창고", "거래유형", "통화", "환율", "품목코드", "품목명", "규격", "수량", "단가(vat포함)", "단가", "외화금액", "공급가액", "부가세", "적요"];
-function ecountRows(res) {
-  const ws = state.ws;
-  const rows = [];
-  let seq = 0;
-  const anyCode = Object.values(ws.clients).some((c) => c.ERP코드);
-  for (const [client, rs] of ON.groupBy(res.resolved.filter((r) => r.status === "정상"), (r) => r.order.거래처)) {
-    seq++;
-    const c = hasOwn(ws.clients, client) ? ws.clients[client] : null;
-    for (const r of rs) {
-      const note = [ON.rawText(r), anyCode && !c?.ERP코드 ? "거래처코드 없음" : "", r.resolved ? "직접 고름" : ""].filter(Boolean).join(" / ");
-      rows.push([(r.line.납품일 || res.mainDate).replace(/-/g, ""), seq, c?.ERP코드 || "", client, "", ws.settings.warehouse || "", "11", "", "", r.item.ERP코드 || r.item.품목코드, r.item.품목명, r.item.규격, ON.fmtNum(r.수량), "", "", "", "", "", note]);
-    }
-  }
-  return rows;
-}
+// 이카운트 "판매입력 → 웹자료올리기" 서식의 줄. 규칙(같은 거래처 = 같은 순번, 거래유형 11, 단가·금액은 비움)은 web/ecount.js 에 있고
+// 서버 함수(이카운트로 보내기)와 같이 쓴다. 결과는 tests/fixtures/ecount-golden.json 으로 고정해 두었다.
+const ecountRows = (res) => Ecount.rows(ON, state.ws, res);
 
-function downloadErp() {
+/** 이카운트 업로드 엑셀. onlyClients(거래처 이름 집합)를 주면 그 거래처의 줄만 — "이카운트로 보내기"에서 실패한 거래처를 엑셀로 넘길 때 쓴다. */
+function downloadErp(onlyClients = null, btn = $("#dl-erp")) {
   const res = state.result;
-  return withExcel($("#dl-erp"), async (wb) => {
-    const rows = ecountRows(res);
-    const sheet = addSheet(wb, "판매입력", ECOUNT_HEAD, rows);
+  return withExcel(btn, async (wb) => {
+    const all = ecountRows(res);
+    const rows = onlyClients ? all.filter((r) => onlyClients.has(r[3])) : all;
+    const sheet = addSheet(wb, "판매입력", Ecount.HEAD, rows);
     sheet.getColumn(1).numFmt = "@"; sheet.getColumn(3).numFmt = "@"; sheet.getColumn(10).numFmt = "@";
     const buf = await wb.xlsx.writeBuffer();
-    await saveFile(new Blob([buf], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }), `이카운트_판매입력_${res.mainDate.replace(/-/g, "")}.xlsx`);
+    await saveFile(new Blob([buf], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }), `이카운트_판매입력_${res.mainDate.replace(/-/g, "")}${onlyClients ? "_실패분" : ""}.xlsx`);
   });
 }
 
@@ -1189,6 +1179,7 @@ function renderSettings() {
   renderBackupStatus();
   state.server?.renderAccount();
   state.server?.inbound?.renderSettings();     // 서버 모드: 카카오톡 채널 수신 설정(web/inbound-ui.js)
+  state.server?.ecount?.renderSettings();      // 서버 모드: 이카운트 연결 설정(web/ecount-ui.js)
 }
 
 function renderTemplateSettings() {
@@ -1431,7 +1422,7 @@ function bind() {
     $$(".panel").forEach((p) => (p.hidden = p.dataset.panel !== tab.dataset.tab));
   }));
   $("#dl-xlsx").addEventListener("click", downloadXlsx);
-  $("#dl-erp").addEventListener("click", downloadErp);
+  $("#dl-erp").addEventListener("click", () => downloadErp());
   $("#dl-tpl").addEventListener("click", downloadTemplateXlsx);
   $("#copy-erp").addEventListener("click", copyErp);
   $("#dl-csv").addEventListener("click", downloadCsv);
@@ -1527,6 +1518,8 @@ const serverHooks = {
   $, $$, esc, state, CONFIG, Store, ON, showView, showError, renderChrome,
   openLocal, openWorkspace, closeWorkspace, flushSave, startWorkspace,
   applyRemote, saveFile, setReadOnly,
+  // 이카운트로 보내기(web/ecount-ui.js)에서 실패한 거래처만 엑셀로 넘길 때 쓴다
+  downloadErp: (clients, btn) => downloadErp(clients, btn),
   // 받은 주문 가져오기(web/inbound-ui.js)가 붙여넣기와 같은 경로를 타기 위해 쓴다
   parseInput: () => parseInput(), process: (opts) => process(opts), effectiveEngine: () => effectiveEngine(),
   // 서버가 이미 읽어 둔 결과를 AI 캐시(session.extracted)에 넣을 때 쓰는 이름 — 캐시 키에 들어간다
@@ -1542,6 +1535,7 @@ function setReadOnly(flag) {
   $("#delivery-date").disabled = state.readOnly;
   if (state.readOnly && $("#resolve-dialog").open) $("#resolve-dialog").close();
   state.server?.inbound?.render();             // 읽기 전용이면 받은 주문 가져오기를 막는다
+  state.server?.ecount?.render();              // 읽기 전용이면 이카운트로 보내기도 막는다
   if (changed && state.ws && !GATE_VIEWS.includes(state.view)) { parseInput(); if (state.result) render(state.result); }
 }
 

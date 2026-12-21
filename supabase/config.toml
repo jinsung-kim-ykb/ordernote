@@ -14,3 +14,7 @@ verify_jwt = false
 # 자동 처리 함수(3단계): 화면이 깨울 때 쓴다. 로그인한 사용자의 JWT 가 있어야만 실행되고, 그 사용자의 유통사 글만 처리한다.
 [functions.auto-process]
 verify_jwt = true
+
+# 이카운트 함수(4단계): 연결 저장·연결 시험·미리보기·보내기. 로그인한 사용자의 JWT 가 있어야만 실행되고, 그 사용자의 유통사 연결로만 이카운트를 부른다.
+[functions.ecount]
+verify_jwt = true

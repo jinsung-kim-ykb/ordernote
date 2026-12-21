@@ -36,6 +36,11 @@
     invalid_reply: "답장 문구를 1~300자로 적어 주세요.",
     no_token: "스킬 주소를 먼저 만들어 주세요.",
     too_many: "한 번에 가져올 수 있는 건수를 넘었습니다. 나눠서 가져와 주세요.",
+    // 이카운트에 직접 입력
+    not_connected: "이카운트 연결이 없습니다. 설정에서 대표가 연결해 주세요.",
+    not_confirmed: "납품분을 확정한 뒤에 보낼 수 있습니다. (확정이 아직 서버에 저장되지 않았을 수 있습니다 — 잠시 뒤 다시 눌러 주세요.)",
+    key_required: "API 인증키를 넣어 주세요.",
+    slip_not_found: "그 전표 기록을 찾지 못했습니다(이미 처리했을 수 있습니다).",
     // 로그인(Auth)
     invalid_credentials: "이메일 또는 비밀번호가 맞지 않습니다.",
     email_not_confirmed: "이메일 확인이 아직 안 됐습니다. 받은 메일의 링크를 눌러 주세요.",
@@ -153,6 +158,27 @@
         if (!res.error) return res.data;
         const ctx = res.error.context;
         if (ctx && typeof ctx.status === "number") throw new CloudError(ctx.status === 401 ? "unauthorized" : ctx.status === 404 ? "not_found" : "server_error", "auto-process", { status: ctx.status });
+        throw new CloudError("network", String(res.error.message || ""), { network: true });
+      },
+      // 이카운트에 직접 입력(4단계). 이카운트는 서버 함수 ecount 만 부른다 — 브라우저는 이카운트를 직접 부르지 않고, 인증키는 다시 내려오지 않는다.
+      ecountSettings: () => rpc("ecount_settings"),
+      ecountDisconnect: () => rpc("ecount_disconnect"),
+      ecountResume: () => rpc("ecount_resume"),
+      ecountResolveUnknown: (id, exists, slipNo) => rpc("ecount_resolve_unknown", { p_id: id, p_exists: !!exists, p_slip_no: slipNo || null }),
+      ecountHistory: (limit) => rpc("ecount_history", { p_limit: limit || 30 }),
+      /** 서버 함수 ecount: { action: "connect" | "test" | "preview" | "send", … }. 2xx 가 아니면 서버가 준 오류 이름으로 던진다. */
+      async ecount(payload) {
+        let res;
+        try { res = await sb.functions.invoke("ecount", { body: payload }); }
+        catch (e) { throw new CloudError("network", String((e && e.message) || e), { network: true }); }
+        if (!res.error) return res.data;
+        const ctx = res.error.context;
+        if (ctx && typeof ctx.status === "number") {
+          let body = null;
+          try { body = await ctx.json(); } catch { body = null; }
+          const code = body && typeof body.error === "string" && /^[a-z_]+$/.test(body.error) ? body.error : ctx.status === 401 ? "unauthorized" : ctx.status === 404 ? "not_found" : "server_error";
+          throw new CloudError(code, code, { status: ctx.status });
+        }
         throw new CloudError("network", String(res.error.message || ""), { network: true });
       },
       /** AI 해석(서버 함수 extract). 주문 원문·거래처·날짜만 보낸다 — 프롬프트는 서버가 만든다. 키는 서버에만 있다. */
