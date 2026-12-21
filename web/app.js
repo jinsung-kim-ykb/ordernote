@@ -533,7 +533,7 @@ function renderConfirm(res, confs) {
   const status = (c) => (!hasOwn(sent, c.client) ? "unsent" : sent[c.client] === confirmHash(c.text) ? "sent" : "changed");
   const done = list.filter((c) => status(c) === "sent").length;
   $("#tab-confirm").textContent = `거래처 확인서 (${done}/${list.length})`;
-  panel.innerHTML = `<p class="hint">거래처 카톡에 그대로 붙여넣는 확인 문구입니다. 복사하면 '보냄'으로 표시되고 다음 거래처로 넘어갑니다. 보낸 뒤 내용이 바뀌면 '다시 보내기'로 표시됩니다. (알림톡 자동 발송은 비즈니스 채널 심사 후)</p>
+  panel.innerHTML = `<p class="hint">거래처 카톡에 그대로 붙여넣는 확인 문구입니다. 복사하면 '보냄'으로 표시되고 다음 거래처로 넘어갑니다. 보낸 뒤 내용이 바뀌면 '다시 보내기'로 표시됩니다.${state.server?.notify ? " 알림톡을 연결했으면 납품분을 확정한 뒤 '확인서 알림톡 보내기'로 보낼 수도 있습니다(알림톡으로 보낸 것은 여기서 '보냄'으로 표시되지 않습니다 — 결과 창과 기록 탭에서 봅니다)." : ""}</p>
     <div class="confirm-grid">${list.map((c, i) => `
     <article class="confirm ${status(c) === "sent" ? "sent" : ""}" id="confirm-card-${i}" data-client="${esc(c.client)}">
       <header><strong>${esc(c.client)}</strong>${c.pending ? `<span class="badge warn">확인 중 ${c.pending}</span>` : ""}${status(c) === "changed" ? `<span class="badge add">바뀜 — 다시 보내기</span>` : ""}
