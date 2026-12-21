@@ -10,6 +10,7 @@ const ON = window.OrderNote;
 const Kakao = window.OrderNoteKakao;
 const Store = window.OrderNoteStore;
 const Ecount = window.OrderNoteEcount;
+const Confirm = window.OrderNoteConfirm;
 const CONFIG = window.ORDERNOTE_CONFIG || {};
 const IN_CLAUDE = typeof window.claude?.use === "function";
 const DEMO_MODE = new URLSearchParams(location.search).has("demo");
@@ -305,23 +306,10 @@ function labelDate(iso) {
   return `${m}/${d}(${DAY_NAMES[new Date(y, m - 1, d).getDay()]})`;
 }
 
-/** 발신자 역할. 저장된 선택 > 설정의 담당자 이름 > 추론(1:1 방 상대가 아닌 유일한 사람, 또는 여러 방에 다 나오는 사람). 방 상대는 절대 담당자로 보지 않는다. */
+/** 발신자 역할. 저장된 선택 > 설정의 담당자 이름 > 추론(1:1 방 상대가 아닌 유일한 사람, 또는 여러 방에 다 나오는 사람). 방 상대는 절대 담당자로 보지 않는다.
+ *  규칙은 web/confirm.js 에 있다 — 확인서 알림톡을 만드는 서버 함수가 같은 규칙으로 같은 주문을 보게 하려고 한 곳에 두었다. */
 function currentRoles(stats, parsed) {
-  const ws = state.ws;
-  const me = new Set(ws.settings.담당자이름.map(norm));
-  const saved = ws.session.senders || {};
-  const partners = new Set((parsed.partners || []).map(norm));
-  const nonPartner = stats.filter((s) => partners.size && !partners.has(norm(s.name)));
-  const roles = {};
-  const inferred = [];
-  for (const s of stats) {
-    let role = "order";
-    if (hasOwn(saved, s.name)) role = saved[s.name];
-    else if (me.has(norm(s.name))) role = "me";
-    else if (!partners.has(norm(s.name)) && ((nonPartner.length === 1 && nonPartner[0] === s) || ((parsed.rooms || 0) >= 2 && s.rooms >= 2))) { role = "me"; inferred.push(s.name); }
-    roles[s.name] = role;
-  }
-  return { roles, inferred };
+  return Confirm.roles(ON, state.ws, stats, parsed);
 }
 
 function parseInput() {
