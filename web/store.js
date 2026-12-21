@@ -40,7 +40,7 @@
       clientAliases: {},         // 거래처명 → { 정규화된 표현: 품목코드 } (이 거래처에만 적용되는 별칭)
       lastBackupAt: null,
       items: [],                 // 품목 사전: {품목코드, 품목명, 규격, 단위, 별칭[], 환산{단위:배수}, 학습[{별칭,날짜,거래처}], ERP코드}
-      clients: {},               // 거래처명 → {표시이름[], 직전주문{코드:수량}, 직전주문일, 주문횟수, 메모, ERP코드}
+      clients: {},               // 거래처명 → {표시이름[], 직전주문{코드:수량}, 직전주문일, 주문횟수, 메모, ERP코드, 휴대폰(있을 때만 — 숫자만)}
       days: [],                  // 확정한 날 기록: {납품일, 확정시각, 주문, 라인, 자동, 담당자확인, 확인, 제외, 처리초, 소요분, 학습, engine, sample}
       session: blankSession(),   // 지금 작업 중인 하루
     };
@@ -280,14 +280,33 @@
     return out;
   }
 
+  /** 거래처 담당자의 휴대폰 번호(확인서 알림톡을 받을 번호). 숫자만 남긴다. 휴대폰 번호 모양이 아니면 "".
+   *  받는 모양: 010-1234-5678 · 010 1234 5678 · 01012345678 · +82 10-1234-5678 · 011/016/017/018/019 로 시작하는 옛 번호(10~11자리). */
+  function normalizePhone(v) {
+    if (typeof v !== "string" && typeof v !== "number") return "";
+    const raw = String(v).trim();
+    if (!raw || raw.length > 30 || /[^\d\s()+.-]/.test(raw)) return "";      // 숫자·빈칸·괄호·+·.·- 말고 다른 글자가 있으면 번호가 아니다
+    let d = raw.replace(/\D/g, "");
+    if (/^\+\s*82/.test(raw) && d.startsWith("82")) d = "0" + d.slice(2).replace(/^0/, "");   // +82 10-… → 010…
+    return /^(010\d{8}|01[16789]\d{7,8})$/.test(d) ? d : "";                  // 010 은 11자리, 옛 번호(011·016~019)는 10~11자리
+  }
+  /** 화면에 보여 줄 모양: 01012345678 → 010-1234-5678 */
+  function formatPhone(v) {
+    const d = normalizePhone(v);
+    return d ? `${d.slice(0, 3)}-${d.slice(3, d.length - 4)}-${d.slice(-4)}` : "";
+  }
+
   function normalizeClient(c, codes) {
     const 이전주문 = normalizeOrderMap(c.이전주문, codes);
+    const 휴대폰 = normalizePhone(c.휴대폰);
     return {
       표시이름: strList(c.표시이름), 직전주문: normalizeOrderMap(c.직전주문, codes), 직전주문일: validDate(c.직전주문일),
       // 오늘 확정으로 덮어쓰기 전의 직전 주문. 확정한 날의 주문을 다시 읽을 때 "어제 거 그대로"가 오늘 주문 자신을 가리키지 않게 한다.
       ...(Object.keys(이전주문).length ? { 이전주문, 이전주문일: validDate(c.이전주문일) } : {}),
       주문횟수: Math.max(0, Math.floor(num(c.주문횟수))), 메모: str(c.메모, 200), ERP코드: str(c.ERP코드, 30),
       주문요일: normalizeWeekdays(c.주문요일),   // 요일(0=일…6=토) → 그 요일에 주문한 횟수. '안 온 단골' 판단에 쓴다
+      // 확인서 알림톡을 받을 휴대폰 번호(5단계). 넣은 거래처에만 생긴다 — 번호가 없는 옛 데이터는 읽어도 모양이 그대로다
+      ...(휴대폰 ? { 휴대폰 } : {}),
     };
   }
 
@@ -599,6 +618,7 @@
     itemsCsv, importItemsCsv, addItem, removeItem, normalizeItem, findItemByName, learnAlias, forgetAlias, learnConversion,
     clientNameFor, ensureClient, renameClient, history, confirmDay, newDay, loadSample, leaveSample, loadDefaultItems, stats, today, readItemsCsv, validDate,
     TEMPLATE_FIELDS, TEMPLATE_FILE_MAX, guessTemplateMap, templateFromRows, normalizeTemplate, missingClients,
+    normalizePhone, formatPhone,
   };
   root.OrderNoteStore = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;

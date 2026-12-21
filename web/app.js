@@ -1069,11 +1069,13 @@ function renderClients() {
   const names = Object.keys(ws.clients).sort((a, b) => a.localeCompare(b, "ko"));
   const box = $("#clients-table");
   if (!names.length) { box.innerHTML = `<p class="empty">거래처가 없습니다. 납품분을 확정하면 자동으로 생기고, 직접 추가할 수도 있습니다.</p>`; return; }
-  box.innerHTML = `<div class="table-wrap"><table><thead><tr><th>거래처명</th><th>카톡 이름</th><th>이카운트 거래처코드</th><th>직전 주문</th><th>직전 주문일</th><th class="num">주문 횟수</th><th></th></tr></thead><tbody>` +
+  // 휴대폰 번호 칸은 서버 모드에서만 보인다(확인서 알림톡은 서버가 보낸다 — web/notify-ui.js). 서버 없는 모드의 표는 그대로다
+  box.innerHTML = `<div class="table-wrap"><table><thead><tr><th>거래처명</th><th>카톡 이름</th><th>이카운트 거래처코드</th>${SERVER ? "<th>휴대폰 번호(알림톡)</th>" : ""}<th>직전 주문</th><th>직전 주문일</th><th class="num">주문 횟수</th><th></th></tr></thead><tbody>` +
     names.map((n) => { const c = ws.clients[n]; return `<tr data-name="${esc(n)}">
       <td><input type="text" data-f="name" value="${esc(n)}" aria-label="거래처명" maxlength="60"></td>
       <td><input type="text" data-f="kakao" value="${esc((c.표시이름 || []).join(", "))}" placeholder="카톡에 보이는 이름" aria-label="카톡 이름"></td>
       <td><input type="text" class="short" data-f="erp" value="${esc(c.ERP코드 || "")}" aria-label="이카운트 거래처코드" maxlength="30"></td>
+      ${SERVER ? `<td><input type="tel" class="phone" data-f="phone" value="${esc(Store.formatPhone(c.휴대폰))}" placeholder="010-0000-0000" aria-label="휴대폰 번호" maxlength="20" autocomplete="off" inputmode="tel"></td>` : ""}
       <td class="small">${esc(summarizeOrder(ws, c.직전주문)) || `<span class="muted">없음</span>`}
         <div class="inline-edit"><input type="text" data-f="last" placeholder="직접 입력: 대파 2단, 양파 1망" aria-label="직전 주문 입력"></div></td>
       <td>${esc(c.직전주문일 || "")}</td>
@@ -1089,6 +1091,12 @@ function renderClients() {
       }
       else if (inp.dataset.f === "kakao") ws.clients[name].표시이름 = inp.value.split(",").map((s) => s.trim().slice(0, 60)).filter((s) => s && s !== name);
       else if (inp.dataset.f === "erp") ws.clients[name].ERP코드 = inp.value.trim().slice(0, 30);
+      else if (inp.dataset.f === "phone") {
+        // 숫자만 남겨 저장한다. 휴대폰 번호 모양이 아니면 저장하지 않는다(틀린 번호로 알림톡이 나가지 않게). 비우면 번호를 지운다
+        const digits = Store.normalizePhone(inp.value);
+        if (inp.value.trim() && !digits) throw new Error("휴대폰 번호를 확인해 주세요. 010-1234-5678처럼 휴대폰 번호만 넣을 수 있습니다(일반 전화번호는 알림톡을 받을 수 없습니다).");
+        if (digits) ws.clients[name].휴대폰 = digits; else delete ws.clients[name].휴대폰;
+      }
       else if (inp.dataset.f === "last") {
         if (!inp.value.trim()) return;
         const { out, miss } = await parseLastOrder(ws, inp.value);
@@ -1097,7 +1105,7 @@ function renderClients() {
         if (miss.length) showError(`사전에 없는 표현은 뺐습니다: ${miss.join(", ")}`);
       }
       touch(true); renderClients();
-    } catch (e) { showError(e.message); if (inp.dataset.f === "name") inp.value = name; }
+    } catch (e) { showError(e.message); if (inp.dataset.f === "name") inp.value = name; if (inp.dataset.f === "phone") inp.value = Store.formatPhone(ws.clients[name]?.휴대폰); }
   }));
   box.querySelectorAll("[data-del]").forEach((b) => b.addEventListener("click", () => {
     if (b.dataset.armed) { delete ws.clients[b.dataset.del]; delete ws.clientAliases[b.dataset.del]; touch(true); renderChrome(); renderClients(); return; }

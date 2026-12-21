@@ -301,6 +301,46 @@ function memStorage() {
   assert.strictEqual(wsr.session.sent["해오름 횟집(본점)"], "h1");
   assert.ok(Object.keys(wsr.session.resolutions).some((k) => k.startsWith("해오름 횟집(본점)|")));
   assert.ok(!Object.keys(wsr.session.resolutions).some((k) => k.startsWith("해오름횟집|")));
+  // --- 거래처 휴대폰 번호(5단계: 확인서 알림톡을 받을 번호)
+  {
+    // 형식: 숫자만 남긴다. 휴대폰 번호가 아니면 받지 않는다
+    for (const [input, want] of [["010-1234-5678", "01012345678"], [" 010 1234 5678 ", "01012345678"], ["01012345678", "01012345678"], ["010.1234.5678", "01012345678"],
+      ["+82 10-1234-5678", "01012345678"], ["+82 (0)10-1234-5678", "01012345678"], ["011-123-4567", "0111234567"], ["016-1234-5678", "01612345678"],
+      ["02-930-2266", ""], ["031-123-4567", ""], ["1588-0000", ""], ["010-1234-567", ""], ["010-1234-56789", ""], ["015-1234-5678", ""], ["010-1234-5678 사장님", ""],
+      ["0101234567a", ""], ["82-10-1234-5678", ""], ["", ""], ["   ", ""], [null, ""], [undefined, ""], [1012345678, ""], [{ a: 1 }, ""], [["01012345678"], ""], ["<img src=x>", ""], ["0".repeat(40), ""]]) {
+      assert.strictEqual(Store.normalizePhone(input), want, `normalizePhone(${JSON.stringify(input)})`);
+    }
+    assert.strictEqual(Store.formatPhone("01012345678"), "010-1234-5678");
+    assert.strictEqual(Store.formatPhone("0111234567"), "011-123-4567");
+    assert.strictEqual(Store.formatPhone("02-930-2266"), "");
+    // 옛 데이터(번호 칸이 없던 때 저장한 작업공간)를 그대로 받아들인다: 4단계에서 적어 둔 작업공간 둘이 migrate 를 거쳐도 달라지지 않는다
+    const old = JSON.parse(read("tests/fixtures/ecount-golden.json"));
+    for (const k of ["A", "B"]) {
+      const snap = old[k].workspace;
+      const m = Store.migrate(JSON.parse(JSON.stringify(snap)));
+      assert.deepStrictEqual(JSON.parse(JSON.stringify({ ...m, session: { ...m.session, ordersText: "" } })), { ...snap, session: { ...snap.session, ordersText: "" } }, `${k}: 옛 작업공간이 그대로다(오늘 작업의 글은 아래에서 따로 본다)`);
+      assert.strictEqual(m.session.ordersText, snap.session.ordersText.trim(), `${k}: 오늘 작업의 글(앞뒤 빈칸만 다듬는 것은 예전과 같다)`);
+      assert.ok(Object.values(m.clients).every((c) => !("휴대폰" in c)), `${k}: 번호가 없던 거래처에 빈 칸을 만들지 않는다`);
+      assert.deepStrictEqual(Object.keys(m.clients), Object.keys(snap.clients), `${k}: 거래처가 하나도 빠지지 않는다`);
+      assert.deepStrictEqual(Store.migrate(JSON.parse(JSON.stringify(m))), m, `${k}: 다시 읽어도 같다`);
+    }
+    // 번호를 넣은 거래처: 저장·백업·서버용 나누기를 거쳐도 남고, 숫자만 남는다. 틀린 번호·이상한 값은 버리되 거래처의 다른 값은 그대로 둔다
+    const wp = Store.migrate(JSON.parse(JSON.stringify(old.B.workspace)));
+    const before = JSON.parse(JSON.stringify(wp.clients));
+    wp.clients["가람식당"].휴대폰 = "010-0000-0001";
+    wp.clients["모퉁이국밥"].휴대폰 = "02-000-0000";              // 일반 전화: 버린다
+    wp.clients["솔밭분식"].휴대폰 = { toString: () => "01000000003" };   // 글자가 아닌 값: 버린다
+    const back = Store.importJson(Store.exportJson(wp));
+    assert.strictEqual(back.clients["가람식당"].휴대폰, "01000000001");
+    assert.ok(!("휴대폰" in back.clients["모퉁이국밥"]) && !("휴대폰" in back.clients["솔밭분식"]));
+    for (const n of Object.keys(before)) { const { 휴대폰: _p, ...rest } = back.clients[n]; assert.deepStrictEqual(rest, before[n], `${n}: 번호 말고는 그대로`); }
+    const split = Store.splitWorkspace(back);
+    assert.strictEqual(Store.joinWorkspace(split.durable, split.session).clients["가람식당"].휴대폰, "01000000001", "서버에 저장했다 읽어도 남는다");
+    // 거래처 이름을 바꿔도 번호가 따라간다. 새로 생긴 거래처에는 번호 칸이 없다
+    Store.renameClient(back, "가람식당", "가람식당 본점");
+    assert.strictEqual(back.clients["가람식당 본점"].휴대폰, "01000000001");
+    assert.ok(!("휴대폰" in Store.ensureClient(back, "처음 온 집")));
+  }
   // 오늘 날짜는 현지 기준
   assert.strictEqual(Store.today(), (() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; })());
   // 한 줄 형식, 같은 방 두 번 붙여넣기 = 방 1개
