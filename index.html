@@ -114,6 +114,15 @@
       <div id="kakao-in" class="banner" hidden>
         <span id="kakao-in-text" aria-live="polite"></span>
         <button type="button" class="small primary" id="kakao-in-import">받은 주문 가져오기</button>
+        <!-- 3단계: 서버가 받은 글을 이미 어디까지 처리했는지 -->
+        <div id="kakao-auto" class="kakao-auto" hidden>
+          <span id="kakao-auto-text" aria-live="polite"></span>
+          <span id="kakao-auto-fail" class="kakao-auto-fail" hidden>
+            <span id="kakao-auto-fail-text"></span>
+            <button type="button" class="small" id="kakao-auto-retry">다시 처리</button>
+            <button type="button" class="small ghost" id="kakao-auto-skip">기본 방식으로 넘기기</button>
+          </span>
+        </div>
       </div>
       <section id="kakao-assign" class="card" hidden aria-labelledby="kakao-assign-title">
         <div class="card-head">
@@ -222,6 +231,8 @@
     <section id="view-history" hidden>
       <section class="card">
         <div class="card-head"><h2>기록</h2></div>
+        <!-- 오늘 AI 사용량(서버 모드에서만 보인다) -->
+        <p class="hint" id="ai-usage" aria-live="polite" hidden></p>
         <div id="history-kpis"></div>
         <div id="history-table"></div>
       </section>

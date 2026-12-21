@@ -75,7 +75,77 @@
     return cur && !cur.endsWith("\n") ? `${cur}\n${added}` : cur + added;
   }
 
-  const api = { toOursText, appendOrders, senderLabel, photoLabel, bodyText };
+  // ------------------------------------------------------------ 3단계: 서버가 이미 처리해 둔 결과를 화면의 AI 캐시에 넣기
+  // 서버 자동 처리는 받은 글을 이 파일과 kakao.js 로 화면과 똑같이 묶어서 읽고, 결과를 주문 키·본문 해시와 함께 저장해 둔다(auto_orders).
+  // 가져올 때 화면은 자기가 묶은 주문과 "주문 키 · 본문 해시"가 정확히 같은 결과만 session.extracted 에 넣는다. 하나라도 다르면 넣지 않는다.
+  // ON 은 core.js(OrderNote). 이 파일은 core.js 없이도 불러올 수 있어야 해서 인자로 받는다.
+
+  /** 주문마다의 주문 키. core.js 의 runOrders 가 붙이는 것과 같은 식이다(같은 거래처·같은 분에 둘이면 두 번째부터 |2, |3 …). */
+  function orderKeys(orders) {
+    const seen = new Map();
+    return (Array.isArray(orders) ? orders : []).map((o) => {
+      const base = `${o.거래처}|${o.수신시각.text}`;
+      const n = (seen.get(base) || 0) + 1;
+      seen.set(base, n);
+      return n === 1 ? base : `${base}|${n}`;
+    });
+  }
+
+  /** AI 결과 캐시의 키. core.js 의 runOrders 가 쓰는 것과 같은 식: 주문 키 @ 기본 납품일 @ 읽는 방법 이름 @ 본문 해시 */
+  function cacheKey(ON, key, order, engineName) {
+    return `${key}@${order.납품일기본 || ""}@${engineName || ""}@${ON.hashText(order.본문)}`;
+  }
+
+  /**
+   * 서버가 쓴 기본 납품일(serverBase)과 화면의 기본 납품일이 다를 때 날짜만 옮긴다. 수량·품목·확신도는 건드리지 않는다.
+   * 규칙은 SYSTEM_PROMPT 의 납품일 규칙( = core.js 의 deliveryDate )과 같다:
+   *   - 주문 글에 '모레'가 없으면: 납품일이 서버의 기본 납품일인 줄만 화면의 기본 납품일로 바꾼다. 다른 날짜가 적힌 줄은 그대로 둔다.
+   *   - 주문 글에 '모레'가 있으면: 수신일 + 2일인 줄은 그대로 두고, 그 밖의 날짜는 비운다 → core.js 가 확인 필요로 보낸다.
+   */
+  function rebaseExtracted(ON, ext, order, serverBase) {
+    const clientBase = ON.baseDeliveryDate(order);
+    if (!serverBase || serverBase === clientBase) return ext;
+    const dayAfter = String(order.본문 ?? "").includes("모레");     // core.js 의 saysDayAfter 와 같은 판단
+    const plus2 = ON.deliveryDate(order);                            // '모레'면 수신일 + 2일
+    return {
+      lines: ext.lines.map((l) => {
+        if (!l.납품일) return l;
+        if (dayAfter) return l.납품일 === plus2 ? l : { ...l, 납품일: null };
+        return l.납품일 === serverBase ? { ...l, 납품일: clientBase } : l;
+      }),
+    };
+  }
+
+  /**
+   * 서버가 처리해 둔 결과 중 화면의 주문과 정확히 맞는 것을 캐시에 넣을 모양으로 만든다.
+   *   orders     : 화면이 묶은 주문 전부(kakao.js 의 toOrders 결과, 순서 그대로)
+   *   rows       : auto_results 가 준 행 [{ order_key, body_hash, base_date, cacheable, result: { lines } }]
+   *   engineName : 화면의 AI 읽기 방식 이름(캐시 키에 들어간다)
+   *   existing   : 지금의 session.extracted — 이미 있는 키는 덮어쓰지 않는다
+   * 돌려주는 값: { entries: { 캐시 키: { lines } }, keys: 넣은 주문 키, missed: 서버 결과는 있는데 맞지 않아 넣지 못한 주문 키 }
+   */
+  function cacheEntries(ON, orders, rows, engineName, existing) {
+    const byKey = new Map();
+    for (const r of Array.isArray(rows) ? rows : []) if (r && typeof r.order_key === "string") byKey.set(r.order_key, r);
+    const entries = {}, keys = [], missed = [];
+    const list = Array.isArray(orders) ? orders : [];
+    orderKeys(list).forEach((key, i) => {
+      const order = list[i];
+      const row = byKey.get(key);
+      if (!row) return;
+      const ck = cacheKey(ON, key, order, engineName);
+      if (existing && Object.prototype.hasOwnProperty.call(existing, ck)) return;
+      if (!row.cacheable || !row.result || row.body_hash !== ON.hashText(order.본문)) { if (row.cacheable) missed.push(key); return; }
+      try {
+        const ext = ON.validateExtracted({ lines: row.result.lines }, order);     // 서버가 검증했어도 화면에 넣기 전에 한 번 더
+        entries[ck] = ON.validateExtracted(rebaseExtracted(ON, ext, order, row.base_date || null), order);
+        keys.push(key);
+      } catch { missed.push(key); }
+    });
+    return { entries, keys, missed };
+  }
+
+  const api = { toOursText, appendOrders, senderLabel, photoLabel, bodyText, orderKeys, cacheKey, rebaseExtracted, cacheEntries };
   root.OrderNoteInbound = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);

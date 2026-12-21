@@ -54,6 +54,8 @@
     invalid_input: "주문 내용을 서버가 받아들이지 않았습니다.",
     upstream_error: "AI 응답을 받지 못했습니다.",
     upstream_busy: "AI 서버가 바쁩니다.",
+    timeout: "AI 응답이 제때 오지 않았습니다.",
+    tool_limit: "AI가 정해진 횟수 안에 읽기를 끝내지 못했습니다.",
     invalid_output: "AI 응답이 형식에 맞지 않았습니다.",
     server_error: "서버에서 처리하지 못했습니다.",
     refused: "AI가 이 주문의 해석을 거절했습니다.",
@@ -137,6 +139,22 @@
       kakaoBlockSender: (senderId, blocked) => rpc("kakao_block_sender", { p_sender: senderId, p_blocked: blocked !== false }),
       kakaoForgetSender: (senderId) => rpc("kakao_forget_sender", { p_sender: senderId }),
       kakaoSenders: () => rpc("kakao_senders"),
+      // 서버 자동 처리(3단계). 서버가 받은 글을 이미 읽어 둔 결과를 보고 가져온다. 처리 자체는 서버 함수가 한다.
+      autoStatus: () => rpc("auto_status"),
+      autoResults: (limit) => rpc("auto_results", { p_limit: limit || 500 }),
+      autoRetry: () => rpc("auto_retry"),
+      autoSkipFailed: () => rpc("auto_skip_failed"),
+      aiUsageSummary: () => rpc("ai_usage_summary"),
+      /** 받아 둔 글을 지금 처리하라고 서버 함수(auto-process)를 깨운다. 본문은 보내지 않는다 — 무엇을 어떻게 처리할지는 서버가 정한다. */
+      async autoRun() {
+        let res;
+        try { res = await sb.functions.invoke("auto-process", { body: {} }); }
+        catch (e) { throw new CloudError("network", String((e && e.message) || e), { network: true }); }
+        if (!res.error) return res.data;
+        const ctx = res.error.context;
+        if (ctx && typeof ctx.status === "number") throw new CloudError(ctx.status === 401 ? "unauthorized" : ctx.status === 404 ? "not_found" : "server_error", "auto-process", { status: ctx.status });
+        throw new CloudError("network", String(res.error.message || ""), { network: true });
+      },
       /** AI 해석(서버 함수 extract). 주문 원문·거래처·날짜만 보낸다 — 프롬프트는 서버가 만든다. 키는 서버에만 있다. */
       async extract(payload) {
         let res;
@@ -178,7 +196,7 @@
           if (e && Object.prototype.hasOwnProperty.call(STOP, e.code)) ex.stopped = STOP[e.code](e);
           if (e && e.code === "daily_limit") noteUsage({ used: e.used, limit: e.limit });
           // 연결 문제·일시적인 업스트림 오류만 한 번 더 해 본다. 입력 거절·상한 초과는 다시 해도 같다.
-          const retry = !ex.stopped && !!e && (e.network || e.code === "upstream_error" || e.code === "upstream_busy");
+          const retry = !ex.stopped && !!e && (e.network || e.code === "upstream_error" || e.code === "upstream_busy" || e.code === "timeout");
           throw Object.assign(new Error(describeError(e)), { retry });
         }
         noteUsage(data && data.usage);

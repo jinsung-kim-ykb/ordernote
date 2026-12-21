@@ -381,7 +381,9 @@
     };
   }
 
-  function llmPrompt(order, history, catalog) {
+  /** llmPrompt 를 이루는 조각: head(거래처·수신시각·기본 납품일) · history(직전 주문) · catalog(품목 마스터) · message(주문 글).
+   *  서버는 이 조각들의 순서만 바꿔(품목 마스터를 앞에) 프롬프트 캐싱이 되게 쓴다. 내용은 llmPrompt 와 같다. */
+  function llmPromptParts(order, history, catalog) {
     const hist = hasOwn(history, order.거래처) ? history[order.거래처] : null;
     const histText = hist && Object.keys(hist).length
       ? Object.entries(hist).filter(([c]) => catalog.byCode.has(c)).map(([c, q]) => `- ${clean(catalog.byCode.get(c).품목명, 60)} ${fmtNum(q)}${catalog.byCode.get(c).단위}`).join("\n")
@@ -389,8 +391,15 @@
     const catalogText = catalog.items
       .map((i) => `- ${clean(i.품목명, 60)} | 규격 ${clean(i.규격, 20)} | 단위 ${clean(i.단위, 10)}` + (i.별칭.length ? ` | 별칭 ${i.별칭.map((a) => clean(a, 30)).join(", ")}` : ""))
       .join("\n");
-    return `거래처: ${clean(order.거래처, 60)}\n수신시각: ${order.수신시각.text}\n기본 납품일: ${baseDeliveryDate(order)}\n\n` +
-      `[직전 주문]\n${histText}\n\n[품목 마스터(참고용)]\n${catalogText}\n\n[메시지]\n${clean(order.본문, 4000)}`;
+    return {
+      head: `거래처: ${clean(order.거래처, 60)}\n수신시각: ${order.수신시각.text}\n기본 납품일: ${baseDeliveryDate(order)}`,
+      history: histText, catalog: catalogText, message: clean(order.본문, 4000),
+    };
+  }
+
+  function llmPrompt(order, history, catalog) {
+    const p = llmPromptParts(order, history, catalog);
+    return `${p.head}\n\n[직전 주문]\n${p.history}\n\n[품목 마스터(참고용)]\n${p.catalog}\n\n[메시지]\n${p.message}`;
   }
 
   const NUM_WORDS = { 한: 1, 하나: 1, 두: 2, 둘: 2, 세: 3, 셋: 3, 석: 3, 네: 4, 넷: 4, 다섯: 5,
@@ -815,7 +824,7 @@
   const api = {
     parseOrders, loadItems, loadHistory, Catalog, RuleExtractor, resolve, convert, run, runOrders, orderKey, applyResolutions, evaluate,
     normName: norm, canonicalUnit, hashText, messageCue, parseCsvRows, csvCell, tsvCell, cleanText: clean, hasOwn,
-    confirmations, pickingList, queueCsv, rawText, fmtNum, groupBy, deliveryDate, baseDeliveryDate, llmPrompt, validateExtracted,
+    confirmations, pickingList, queueCsv, rawText, fmtNum, groupBy, deliveryDate, baseDeliveryDate, llmPrompt, llmPromptParts, validateExtracted,
     SYSTEM_PROMPT, ORDER_SCHEMA, setDistributor,
   };
   root.OrderNote = api;

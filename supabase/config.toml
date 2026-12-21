@@ -10,3 +10,7 @@ verify_jwt = true
 # 플랫폼의 JWT 검사를 끄고, 주소에 든 유통사별 수신 토큰으로만 인증한다(함수 안에서 토큰의 해시를 DB 와 대조한다).
 [functions.kakao-in]
 verify_jwt = false
+
+# 자동 처리 함수(3단계): 화면이 깨울 때 쓴다. 로그인한 사용자의 JWT 가 있어야만 실행되고, 그 사용자의 유통사 글만 처리한다.
+[functions.auto-process]
+verify_jwt = true

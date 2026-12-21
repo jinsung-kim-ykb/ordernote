@@ -99,7 +99,7 @@ function withTimeout(promise, ms) {
  *   - 카카오가 보낸 모양이 아닌 요청: 405 / 413 / 400 과 오류 이름
  *   - 카카오가 보낸 요청: 항상 200 과 카카오 응답 형식. 저장했으면 접수 답장, 못 했으면 실패를 알리는 답장
  */
-export async function handleKakaoIn({ method, pathname, rawBody, db, env = {}, timeoutMs = DB_TIMEOUT_MS, log = () => {} }) {
+export async function handleKakaoIn({ method, pathname, rawBody, db, env = {}, timeoutMs = DB_TIMEOUT_MS, log = (_code) => {} }) {
   if (method !== "POST") return { status: 405, body: { error: "method_not_allowed" }, stored: false };
   if (typeof rawBody !== "string" || utf8Bytes(rawBody) > MAX_REQUEST_BYTES) return { status: 413, body: { error: "too_large" }, stored: false };
   let json;

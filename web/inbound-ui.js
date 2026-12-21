@@ -10,8 +10,15 @@
 // ③ 이 실패해도 주문은 사라지지 않는다 — 다시 가져오면 같은 메시지는 파서가 한 번만 센다. 반대 순서였다면 저장 실패 때 주문을 잃는다.
 // 읽기 전용(다른 사람이 편집 중)으로 연 사람은 가져올 수 없다(버튼을 막고, 서버도 kakao_take 를 거절한다).
 // 화면에 넣는 글(받은 글·거래처 이름)은 전부 esc() 를 거친다. 받은 글은 데이터로만 다룬다.
+//
+// 3단계(서버 자동 처리): 서버가 받은 글을 이미 읽어 둔다. 이 화면은
+//  * "서버가 이미 처리함 N건 · 확인 필요 M줄"과 처리 실패를 보여 주고(다시 처리 / 기본 방식으로 넘기기),
+//  * 가져올 때 서버가 AI 로 읽어 둔 결과를 오늘 작업의 AI 캐시(session.extracted)에 넣어 AI 를 다시 부르지 않게 한다.
+//    넣는 것은 화면이 묶은 주문과 주문 키·본문 해시가 정확히 같은 결과뿐이다(web/inbound.js 의 cacheEntries).
+//  * 서버는 오늘 작업을 직접 고치지 않는다 — 결과가 화면에 들어가는 때는 편집 중인 담당자가 가져오기를 누를 때뿐이다.
 const Cloud = window.OrderNoteCloud;
 const POLL_MS = 20000;
+const KICK_MS = 60000;                         // 처리되지 않은 글이 남아 있을 때 서버 함수를 깨우는 간격(안전망)
 const MAX_TEXT = 300000;                       // app.js 의 MAX_PASTE 와 같다(오늘 작업의 글 길이 상한)
 const SETUP_DOC = "https://github.com/jinsung-kim-ykb/ordernote/blob/main/docs/KAKAO_SETUP.md";
 // 거래처 고르기 목록에서 "무엇을 골랐는지"는 option 의 data-kind 로 구분한다(값은 거래처 이름이라 특별한 값과 겹칠 수 있다)
@@ -27,11 +34,14 @@ function loadScriptOnce(src, isLoaded) {
 }
 
 export function createInbound(app, server) {
-  const { $, esc, state, Store, CONFIG, showError } = app;
+  const { $, esc, state, Store, ON, CONFIG, showError } = app;
   const api = server.api;
   const Inbound = () => window.OrderNoteInbound;
 
   let available = true;            // false = 서버에 2단계 DB(마이그레이션)가 아직 없다 → 이 기능을 숨긴다
+  let autoAvailable = true;        // false = 서버에 3단계 DB 가 아직 없다 → 자동 처리 표시만 숨긴다(가져오기는 2단계처럼 된다)
+  let auto = null;                 // 서버 자동 처리 상태(auto_status): { done, lines, pending_lines, ai, ai_fallback, failed, skipped, waiting, unassigned, running }
+  let lastKick = 0, kicking = false;
   let info = { count: 0, unknown_senders: 0, enabled: false };
   let busy = false, timer = null, started = false;
   let panel = null;                // 처음 보는 발신자 지정 창에 띄운 내용: { senders: [{…, messages: []}] }
@@ -60,6 +70,55 @@ export function createInbound(app, server) {
     btn.disabled = busy || state.readOnly;
     btn.hidden = !!state.readOnly;
     $("#kakao-assign-go").disabled = busy || state.readOnly;
+    renderAuto();
+  }
+
+  // ------------------------------------------------------------ 서버 자동 처리 상태(3단계)
+  /** "서버가 이미 처리함 N건 · 확인 필요 M줄" 한 줄과, 처리 실패가 있으면 다시 처리 / 기본 방식으로 넘기기. */
+  function renderAuto() {
+    const box = $("#kakao-auto");
+    const a = auto;
+    const any = !!a && (a.done || a.waiting || a.failed || a.skipped || a.unassigned);
+    box.hidden = !(autoAvailable && any);
+    if (box.hidden) return;
+    const parts = [];
+    if (a.done) parts.push(`<strong>서버가 이미 처리함 ${esc(a.done)}건 · 확인 필요 ${esc(a.pending_lines)}줄</strong>${a.ai ? ` <span class="muted">(AI로 읽음 ${esc(a.ai)}건 — 가져와도 AI를 다시 부르지 않습니다)</span>` : ""}`);
+    if (a.waiting) parts.push(`${a.running || kicking ? "처리 중" : "처리 대기"} ${esc(a.waiting)}건`);
+    if (a.unassigned) parts.push(`거래처 지정 대기 ${esc(a.unassigned)}건`);
+    if (a.skipped) parts.push(`기본 방식으로 넘긴 주문 ${esc(a.skipped)}건`);
+    $("#kakao-auto-text").innerHTML = parts.join(" · ");
+    const bad = [];
+    if (a.failed) bad.push(`처리 실패 ${a.failed}건`);
+    if (a.ai_fallback) bad.push(`AI 대신 기본 방식으로 읽은 주문 ${a.ai_fallback}건`);
+    $("#kakao-auto-fail").hidden = !bad.length;
+    $("#kakao-auto-fail-text").textContent = bad.join(" · ");
+    $("#kakao-auto-retry").disabled = busy || kicking;
+    $("#kakao-auto-skip").disabled = busy || kicking;
+  }
+
+  /** 서버 함수(auto-process)를 깨워 받아 둔 글을 지금 처리하게 한다. 끝나면 상태를 다시 읽는다. 실패해도 화면을 막지 않는다. */
+  async function kick() {
+    if (kicking || !autoAvailable) return null;
+    kicking = true; lastKick = Date.now();
+    renderAuto();
+    let out = null;
+    try { out = await api.autoRun(); }
+    catch (e) { if (e && e.code === "not_found") autoAvailable = false; }     // 서버에 아직 3단계 함수가 없다
+    kicking = false;
+    try { if (autoAvailable) auto = await api.autoStatus(); } catch { /* 다음 확인 때 다시 */ }
+    renderAuto();
+    return out;
+  }
+
+  /** 서버가 처리를 끝낼 때까지 잠깐 기다린다(거래처를 지정한 직후 가져올 때). 다른 실행이 돌고 있으면(busy) 상태를 몇 번 더 본다. */
+  async function settle() {
+    if (!autoAvailable) return;
+    await kick();
+    for (let i = 0; i < 8 && autoAvailable && auto && (auto.waiting > 0 || auto.running); i++) {
+      await new Promise((r) => setTimeout(r, 1200));
+      try { auto = await api.autoStatus(); } catch { break; }
+      if (auto.waiting > 0 && !auto.running) await kick();
+    }
   }
 
   /** 서버에서 건수만 확인한다. 밀린 "가져갔다" 표시가 있으면 먼저 다시 해 본다. */
@@ -72,8 +131,14 @@ export function createInbound(app, server) {
       if (missing(e)) available = false;     // 서버에 아직 2단계 DB 가 없다(화면만 먼저 배포된 경우): 조용히 숨긴다
       /* 연결 오류 등은 다음 확인 때 다시 */
     }
+    if (available && autoAvailable) {
+      try { auto = await api.autoStatus(); }
+      catch (e) { if (missing(e)) { autoAvailable = false; auto = null; } }     // 서버에 아직 3단계 DB 가 없다: 2단계처럼만 동작한다
+    }
     render();
     renderFootNote();
+    // 안전망: 받은 글이 처리되지 않은 채 남아 있으면(수신 직후의 처리가 끊긴 경우) 서버 함수를 깨운다. 자주 부르지 않는다.
+    if (autoAvailable && auto && auto.waiting > 0 && !auto.running && !busy && Date.now() - lastKick > KICK_MS) kick();
   }
 
   function renderFootNote() {
@@ -95,6 +160,25 @@ export function createInbound(app, server) {
     pendingTake = rest;
   }
 
+  /**
+   * 서버가 이미 읽어 둔 결과(auto_results)를 오늘 작업의 AI 캐시(session.extracted)에 넣는다. 돌려주는 값: 넣은 주문 수.
+   * 화면이 지금 묶은 주문(state.orders)과 주문 키·본문 해시가 정확히 같은 결과만 넣는다. 이미 캐시에 있는 주문은 건드리지 않는다.
+   * 화면의 납품일이 서버가 쓴 날짜와 다르면 날짜만 옮긴다(web/inbound.js 의 rebaseExtracted). 실패해도 가져오기는 계속된다.
+   */
+  async function useServerResults() {
+    if (!autoAvailable || !state.ws) return 0;
+    try {
+      const rows = await api.autoResults(500);
+      const ws = state.ws;
+      const put = Inbound().cacheEntries(ON, state.orders, rows, app.aiEngineName(), ws.session.extracted);
+      Object.assign(ws.session.extracted, put.entries);
+      return put.keys.length;
+    } catch (e) {
+      if (missing(e)) autoAvailable = false;
+      return 0;
+    }
+  }
+
   /** 받은 메시지를 오늘 작업에 넣는다. 돌려주는 값: 넣은 건수. */
   async function addToSession(messages, clientOf) {
     const ws = state.ws;
@@ -113,7 +197,9 @@ export function createInbound(app, server) {
     $("#orders").value = next;
     app.parseInput();                                    // 붙여넣었을 때와 같은 경로: 오늘 작업의 글에 반영하고 저장을 건다
     app.renderChrome();
-    await app.process(app.effectiveEngine() === "rule" ? {} : { cachedOnly: true });   // AI 방식이면 붙여넣기처럼 '다시 읽기'를 눌러야 AI 를 부른다
+    const aiMode = app.effectiveEngine() !== "rule";
+    if (aiMode) await useServerResults();                // 3단계: 서버가 AI 로 읽어 둔 결과를 AI 캐시에 넣는다 → 아래에서 AI 를 다시 부르지 않는다
+    await app.process(aiMode ? { cachedOnly: true } : {});   // AI 방식인데 서버 결과가 없는 주문은 붙여넣기처럼 '다시 읽기'를 눌러야 AI 를 부른다
     await app.flushSave();
     const marker = conv.text.trim();
     let taken = false;
@@ -150,7 +236,15 @@ export function createInbound(app, server) {
 
   function note(added, extra = "") {
     const parts = [];
-    if (added) parts.push(`받은 주문 ${added}건을 가져왔습니다${app.effectiveEngine() === "rule" ? "" : " — '다시 읽기'를 누르면 AI로 읽습니다"}.`);
+    if (added) {
+      // AI 방식: 서버가 이미 AI 로 읽어 둔 주문은 캐시에 들어가 있다. 캐시에 없는 주문만 '다시 읽기'로 AI 를 부른다.
+      const s = state.result && state.result.summary;
+      const left = s ? s.orders - s.cachedOrders : 0;
+      const tail = app.effectiveEngine() === "rule" ? ""
+        : left > 0 ? ` — 서버가 아직 AI로 읽지 않은 ${left}건은 기본 방식으로 보여 줍니다. '다시 읽기'를 누르면 AI로 읽습니다`
+          : " — 서버가 이미 AI로 읽어 둔 결과입니다(AI를 다시 부르지 않습니다)";
+      parts.push(`받은 주문 ${added}건을 가져왔습니다${tail}.`);
+    }
     if (extra) parts.push(extra);
     if (parts.length) $("#progress").textContent = parts.join(" ");
   }
@@ -226,6 +320,9 @@ export function createInbound(app, server) {
         clientOf.set(p.s.id, r.client_name);
         toAdd.push(...p.s.messages);
       }
+      // 3단계: 거래처를 모르는 동안 서버는 이 글들을 처리하지 않고 기다렸다. AI 방식이면 지금 서버가 읽게 하고(잠깐 기다린다) 그 결과와 함께 가져온다.
+      // 서버가 못 읽으면 2단계처럼 글만 가져온다('다시 읽기'로 AI 를 부를 수 있다).
+      if (toAdd.length && app.effectiveEngine() !== "rule") { msgEl.textContent = "서버가 읽는 중…"; await settle(); msgEl.textContent = "가져오는 중…"; }
       const added = toAdd.length ? await addToSession(notWaiting(toAdd), (m) => clientOf.get(m.sender_id)) : 0;
       const done = new Set(picks.map((p) => p.s.id));
       const left = panel.senders.filter((s) => !done.has(s.id));
@@ -287,7 +384,8 @@ export function createInbound(app, server) {
       const id = Number(tr.dataset.sender);
       const s = list.find((x) => x.id === id);
       tr.querySelector('select[data-role="client"]').addEventListener("change", async (e) => {
-        try { await api.kakaoAssignSender(id, e.target.value); await renderSettings(); await refresh(); } catch (err) { kakaoError(err); }
+        // 거래처를 지정하면 서버가 그 발신자의 글을 처리할 수 있게 된다 → 서버 함수를 한 번 깨운다(기다리지 않는다)
+        try { await api.kakaoAssignSender(id, e.target.value); await renderSettings(); await refresh(); if (e.target.value) kick(); } catch (err) { kakaoError(err); }
       });
       tr.querySelector('[data-role="block"]').addEventListener("click", async () => {
         try { await api.kakaoBlockSender(id, !s.blocked); await renderSettings(); await refresh(); } catch (err) { kakaoError(err); }
@@ -328,9 +426,46 @@ export function createInbound(app, server) {
     }
   }
 
+  // ------------------------------------------------------------ 기록 탭: 오늘 AI 사용량
+  const n = (v) => Number(v || 0).toLocaleString("ko-KR");
+  /** 기록 화면에 오늘 AI 호출 수와 상한을 보여 준다(app.js 의 showView 가 부른다). 서버에 3단계 DB 가 없으면 숨긴다. */
+  async function renderUsage() {
+    const el = $("#ai-usage");
+    if (!el) return;
+    if (!inWorkspace() || !autoAvailable) { el.hidden = true; return; }
+    try {
+      const u = await api.aiUsageSummary();
+      const limit = u.limit != null ? `상한 ${n(u.limit)}건` : "상한은 서버 설정(기본 500건)";
+      el.textContent = `오늘 AI 호출 ${n(u.used)}건 / ${limit}`
+        + (u.auto ? ` · 그중 서버 자동 처리 ${n(u.auto)}건` : "")
+        + (u.used ? ` · 토큰 입력 ${n(u.input_tokens + u.cache_read_tokens)} · 출력 ${n(u.output_tokens)}` : "")
+        + (u.tool_calls ? ` · 도구 호출 ${n(u.tool_calls)}번` : "")
+        + (u.failed ? ` · 실패 ${n(u.failed)}건(기본 방식으로 처리)` : "")
+        + " — 주문 1건을 읽을 때 1건으로 셉니다.";
+      el.hidden = false;
+    } catch (e) {
+      if (missing(e)) autoAvailable = false;
+      el.hidden = true;
+    }
+  }
+
   let rotateArmed = null;
   function bind() {
     $("#kakao-in-import").addEventListener("click", importNow);
+    // 처리 실패(와 AI 대신 기본 방식으로 읽은 주문): 다시 처리 / 기본 방식으로 넘기기
+    $("#kakao-auto-retry").addEventListener("click", async () => {
+      if (kicking) return;
+      showError("");
+      try { await api.autoRetry(); await kick(); }
+      catch (e) { showError(`다시 처리하지 못했습니다: ${Cloud.describeError(e)}`); }
+      await refresh();
+    });
+    $("#kakao-auto-skip").addEventListener("click", async () => {
+      showError("");
+      try { await api.autoSkipFailed(); }
+      catch (e) { showError(`넘기지 못했습니다: ${Cloud.describeError(e)}`); }
+      await refresh();
+    });
     $("#kakao-assign-go").addEventListener("click", assignAndImport);
     $("#kakao-assign-close").addEventListener("click", closePanel);
     $("#kakao-rotate").addEventListener("click", async (e) => {
@@ -380,7 +515,7 @@ export function createInbound(app, server) {
   return {
     /** 작업 화면이 열렸을 때: 건수를 확인하고, 그 뒤로 주기적으로 확인한다. */
     start() {
-      started = true; available = true;
+      started = true; available = true; autoAvailable = true; lastKick = 0;
       clearInterval(timer);
       timer = setInterval(() => { if (document.visibilityState === "visible" && state.view === "inbox") refresh(); }, POLL_MS);
       return refresh();
@@ -389,13 +524,15 @@ export function createInbound(app, server) {
     stop() {
       started = false;
       clearInterval(timer); timer = null;
-      info = { count: 0, unknown_senders: 0, enabled: false }; pendingTake = []; settings = null; shownToken = "";
+      info = { count: 0, unknown_senders: 0, enabled: false }; pendingTake = []; settings = null; shownToken = ""; auto = null;
       closePanel();
       $("#kakao-in").hidden = true;
+      $("#kakao-auto").hidden = true;
+      if ($("#ai-usage")) $("#ai-usage").hidden = true;
       $("#kakao-card").hidden = true;
       $("#kakao-url").value = "";
     },
-    refresh, render, renderSettings,
+    refresh, render, renderSettings, renderUsage,
     setupDoc: SETUP_DOC,
   };
 }

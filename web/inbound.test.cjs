@@ -146,5 +146,39 @@ const msg = (sender_id, at, body, kind = "text") => ({ id: nextId++, sender_id, 
   // --- 8. 여러 줄·빈 줄·제어 문자: 줄은 유지하고 빈 줄과 제어 문자만 뺀다(붙여넣기 파서도 빈 줄은 버린다)
   assert.strictEqual(Inbound.bodyText({ body: "대파 2단\r\n\r\n양파\u0000 1망  \n\n", kind: "text" }), "대파 2단\n양파 1망");
 
+  // --- 9. (3단계) 서버가 읽어 둔 결과를 AI 캐시에 넣기: 주문 키·본문 해시가 정확히 같은 결과만, core.js 의 runOrders 가 쓰는 키로
+  const ws9 = Store.loadSample(Store.blank(), sample);
+  const conv9 = Inbound.toOursText([msg(701, "2026-12-20 20:05", "대파 2단"), msg(701, "2026-12-20 20:05", "양파 1망"), msg(702, "2026-12-20 20:05", "", "photo"), msg(703, "2026-12-20 20:30", "무 1개")],
+    (m) => ({ 701: "가람식당", 702: "가람식당", 703: "온달고깃집" })[m.sender_id]);
+  for (const [label, client] of conv9.labels) Store.ensureClient(ws9, client, label);
+  const orders9 = Kakao.toOrders(Kakao.parseMessages(conv9.text, { baseDate: "2026-12-20" }).messages, { roles: {}, mergeGapMin: 10, clientNameFor: (n) => Store.clientNameFor(ws9, n), deliveryDate: "2026-12-22" });
+  const keys9 = Inbound.orderKeys(orders9);
+  assert.deepStrictEqual(keys9, ["가람식당|2026-12-20 20:05", "가람식당|2026-12-20 20:05|2", "온달고깃집|2026-12-20 20:30"], "같은 거래처·같은 분의 두 번째 주문(사진)에는 |2 가 붙는다");
+  const L = (name, qty, unit, date) => ({ 품목명_원문: name, 규격: null, 수량: qty, 단위: unit, 납품일: date, 메모: null, 확신도: 0.95 });
+  const serverRows = [
+    { order_key: keys9[0], body_hash: ON.hashText(orders9[0].본문), base_date: "2026-12-21", cacheable: true, result: { lines: [L("대파", 7, "단", "2026-12-21"), L("양파", 8, "망", "2026-12-21")] } },
+    { order_key: keys9[1], body_hash: ON.hashText(orders9[1].본문), base_date: "2026-12-21", cacheable: true, result: { lines: [] } },
+    { order_key: keys9[2], body_hash: ON.hashText("서버가 본 글은 달랐다"), base_date: "2026-12-21", cacheable: true, result: { lines: [L("무", 99, "개", "2026-12-21")] } },   // 본문이 다르다
+    { order_key: "없는식당|2026-12-20 20:00", body_hash: "x", base_date: "2026-12-21", cacheable: true, result: { lines: [L("무", 5, "개", "2026-12-21")] } },                  // 화면에 없는 주문
+  ];
+  const put9 = Inbound.cacheEntries(ON, orders9, serverRows, "AI", {});
+  assert.deepStrictEqual([put9.keys, put9.missed], [[keys9[0], keys9[1]], [keys9[2]]], "본문 해시가 다른 결과·화면에 없는 주문의 결과는 넣지 않는다");
+  // 그 캐시로 화면처럼 읽으면(runOrders) AI 를 부르지 않고 서버 결과가 쓰인다. 납품일은 화면의 날짜(12/22)로 옮겨져 있다.
+  const cat9 = new ON.Catalog(ws9.items, ws9.clientAliases);
+  let aiCalls9 = 0;
+  const ex9 = { name: "AI", cacheKey: "AI", extract: async (o) => { aiCalls9++; return new ON.RuleExtractor(cat9, Store.history(ws9)).extract(o); } };
+  const res9 = await ON.runOrders({ orders: orders9, catalog: cat9, history: Store.history(ws9), extractor: ex9, cache: put9.entries });
+  assert.deepStrictEqual([aiCalls9, res9.summary.cachedOrders], [1, 2], "캐시에 없는 1건만 읽는다");
+  assert.deepStrictEqual(res9.resolved.map((r) => [r.order.거래처, r.line.품목명_원문, r.수량, r.line.납품일, r.status]),
+    [["가람식당", "대파", 7, "2026-12-22", "정상"], ["가람식당", "양파", 8, "2026-12-22", "정상"], ["가람식당", "(사진)", null, null, "확인필요"], ["온달고깃집", "무", 1, "2026-12-22", "정상"]]);
+  // 화면의 AI 캐시에 넣으면 안 되는 결과(AI 가 실패해 규칙 엔진으로 대신한 것)·형식이 틀린 결과는 넣지 않는다
+  assert.deepStrictEqual(Inbound.cacheEntries(ON, orders9, [{ ...serverRows[0], cacheable: false }], "AI", {}).keys, []);
+  assert.deepStrictEqual(Inbound.cacheEntries(ON, orders9, [{ ...serverRows[0], result: { lines: [{ 품목명_원문: "대파", 확신도: 9 }] } }], "AI", {}), { entries: {}, keys: [], missed: [keys9[0]] });
+  assert.deepStrictEqual(Inbound.cacheEntries(ON, orders9, null, "AI", {}), { entries: {}, keys: [], missed: [] });
+  // 이미 캐시에 있는 주문은 덮어쓰지 않는다
+  const ck9 = Inbound.cacheKey(ON, keys9[0], orders9[0], "AI");
+  assert.strictEqual(ck9, `가람식당|2026-12-20 20:05@2026-12-22@AI@${ON.hashText("대파 2단\n양파 1망")}`);
+  assert.deepStrictEqual(Inbound.cacheEntries(ON, orders9, serverRows, "AI", { [ck9]: { lines: [] } }).keys, [keys9[1]]);
+
   console.log("inbound tests OK");
 })().catch((e) => { console.error(e); process.exit(1); });

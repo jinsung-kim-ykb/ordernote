@@ -246,6 +246,10 @@ body.readonly #leave-sample { display: none !important; }
 body.readonly #orders { opacity: 0.75; }
 /* 카카오톡 채널로 받은 주문: 건수 알림 · 처음 보는 발신자 지정 · 수신 설정 */
 body.readonly #kakao-in-import, body.readonly #kakao-assign { display: none !important; }
+/* 서버 자동 처리 상태(3단계): 받은 주문 알림 아래 한 줄. 처리 실패가 있으면 다시 처리 / 기본 방식으로 넘기기 */
+.kakao-auto { flex-basis: 100%; display: flex; gap: 6px 14px; align-items: center; flex-wrap: wrap; font-size: 13px; }
+.kakao-auto-fail { display: inline-flex; gap: 8px; align-items: center; flex-wrap: wrap; color: var(--warn-text); font-weight: 600; }
+.kakao-auto-fail[hidden] { display: none; }
 #kakao-card h3 { margin: 18px 0 0; font-size: 15px; }
 #kakao-url { font-family: var(--mono); font-size: 13px; }
 #kakao-reply { font: 14px/1.6 var(--font); }

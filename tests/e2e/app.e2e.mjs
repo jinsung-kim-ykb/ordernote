@@ -341,8 +341,12 @@ test("AI 해석: 키 없이 동작하고, 브라우저에는 키도 프롬프트
   for (const c of sb.anthropic.calls) {
     assert.ok([c.headers["x-api-key"], c.headers.authorization].some((h) => String(h || "").includes(KEY)), "서버가 가진 키로 호출한다(SDK 버전에 따라 x-api-key 또는 Authorization 헤더)");
     assert.equal(c.body.model, "claude-haiku-5-5");
-    assert.match(c.body.system, /^너는 식자재 유통사의 주문 접수 담당이다/);
-    assert.match(c.body.messages[0].content, /\[품목 마스터\(참고용\)\][\s\S]*테스트품목[\s\S]*\[메시지\]/);
+    // 3단계: 프롬프트 캐싱이 되게 시스템 규칙 → 품목 마스터(여기까지 캐시 표시) → 주문마다 다른 글 순서로 보낸다
+    assert.deepEqual(c.body.system.map((b) => [b.type, b.cache_control || null]), [["text", null], ["text", { type: "ephemeral" }]]);
+    assert.match(c.body.system[0].text, /^너는 식자재 유통사의 주문 접수 담당이다/);
+    assert.match(c.body.system[1].text, /^\[품목 마스터\(참고용\)\][\s\S]*테스트품목/);
+    assert.match(c.body.messages[0].content, /^거래처: [\s\S]*\[직전 주문\][\s\S]*\[메시지\]/);
+    assert.ok(!c.body.messages[0].content.includes("[품목 마스터"));
     assert.equal(c.body.output_config.format.type, "json_schema");
     assert.deepEqual(Object.keys(c.body.output_config.format.schema.properties), ["lines"]);
   }
