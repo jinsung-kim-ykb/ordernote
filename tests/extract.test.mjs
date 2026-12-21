@@ -126,6 +126,19 @@ test("모델 응답 검증: 형식이 틀리거나 거절·오류면 502, 기록
   assert.deepEqual(errorBody(new Error("예상 못 한 오류: 내부 경로 /var/secret")), { status: 500, body: { error: "server_error" } });
 });
 
+test("납품일 범위는 서버 시계가 아니라 그 주문의 날짜(기본 납품일, 없으면 수신일) 기준으로 본다", async () => {
+  // 두 달도 더 지난 주문을 지금 읽어도 그 주문의 납품일은 그대로 나온다
+  const old = { 거래처: "온달고깃집", 수신시각: "2025-03-10 20:12", 본문: "대파 2단, 모레 양파 1망" };
+  const reply = (...days) => ({ lines: days.map((d) => ({ 품목명_원문: "대파", 규격: null, 수량: 2, 단위: "단", 납품일: d, 메모: null, 확신도: 0.95 })) });
+  const days = async (body, ...ds) => (await handleExtract({ body, userId: "user-a", db: fakeDb(), callModel: fakeModel(reply(...ds)) })).lines.map((l) => l.납품일);
+  assert.deepEqual(await days(old, "2025-03-11", "2025-03-12", tomorrow, "2025-05-10"), ["2025-03-11", "2025-03-12", null, null], "수신일에서 두 달 넘게 떨어진 날짜만 지운다");
+  assert.deepEqual(await days({ ...old, 납품일기본: "2025-06-02" }, "2025-06-02", "2025-06-03", "2025-03-11"), ["2025-06-02", "2025-06-03", null], "기본 납품일이 있으면 그 날짜가 기준");
+  // 화면 쪽 추출기(createServerExtractor)도 같은 기준으로 한 번 더 검증한다
+  const api = { extract: async () => ({ ...reply("2025-03-12", tomorrow), usage: { used: 1, limit: 500 } }) };
+  const ext = await Cloud.createServerExtractor(api, ON).extract(ON.parseOrders("[온달고깃집] [2025-03-10 20:12]\n대파 2단\n---\n")[0]);
+  assert.deepEqual(ext.lines.map((l) => l.납품일), ["2025-03-12", null]);
+});
+
 test("하루 상한: 넘으면 429(daily_limit) — 모델을 부르지 않는다", async () => {
   const db = fakeDb(), model = fakeModel();
   const env = { ORDERNOTE_DAILY_LIMIT: "2" };

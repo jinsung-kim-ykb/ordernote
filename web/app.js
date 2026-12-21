@@ -99,7 +99,7 @@ class LLMExtractor {
       throw Object.assign(new Error(`API ${status || ""} ${e?.message || e}`.trim()), { retry: !(status === 401 || status === 403 || status === 404 || status === 400) });
     }
     if (resp.stop_reason === "refusal") throw new Error("모델이 응답을 거절함");
-    return ON.validateExtracted(JSON.parse(resp.content.filter((b) => b.type === "text").map((b) => b.text).join("")));
+    return ON.validateExtracted(JSON.parse(resp.content.filter((b) => b.type === "text").map((b) => b.text).join("")), order);
   }
 }
 
@@ -124,7 +124,7 @@ class SampleExtractor {
       if (hasOwn(SAMPLE_STOP, code)) this.stopped = SAMPLE_STOP[code];
       throw Object.assign(new Error(`${code}: ${e?.message || ""}`), { retry: code === "upstream_error" });
     }
-    return ON.validateExtracted(data);
+    return ON.validateExtracted(data, order);
   }
 }
 
