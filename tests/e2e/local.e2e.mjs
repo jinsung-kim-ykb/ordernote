@@ -127,6 +127,43 @@ test("?demo=seed 는 채워진 작업공간으로 열리고, ?demo=auto 는 끝�
   await page.close();
 });
 
+test("거래처 표: 칸을 고치고 Tab 을 누르면 커서가 다음 칸으로 간다(표를 다시 그려도 커서를 잃지 않는다). 이름을 바꿔도 그 줄의 다음 칸으로 간다", async () => {
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: "ko-KR" });
+  const page = await newPage(ctx);
+  await page.goto(`${base}/?demo=seed`);
+  await visible(page, "#view-inbox");
+  await page.click('#nav button[data-view="clients"]');
+  await visible(page, "#clients-table tbody tr");
+  const first = await page.locator("#clients-table tbody tr").first().getAttribute("data-name");
+  const cell = (name, f) => `#clients-table tr[data-name="${name}"] input[data-f="${f}"]`;
+  const active = () => page.evaluate(() => { const a = document.activeElement; return a && a.dataset ? [a.closest("tr")?.dataset.name || null, a.dataset.f || null] : [null, null]; });
+  // 이카운트 거래처코드 → Tab → 같은 줄의 다음 칸(직전 주문 입력)
+  await page.click(cell(first, "erp"));
+  await page.keyboard.type("C-7777");
+  await page.keyboard.press("Tab");
+  await page.waitForFunction(([n]) => document.activeElement?.closest?.("tr")?.dataset.name === n && document.activeElement.dataset.f === "last", [first]);
+  assert.deepEqual(await active(), [first, "last"]);
+  assert.equal(await page.inputValue(cell(first, "erp")), "C-7777", "고친 값은 저장되어 다시 그린 표에도 있다");
+  // 카톡 이름 → Tab → 이카운트 거래처코드
+  await page.click(cell(first, "kakao"));
+  await page.keyboard.press("End");
+  await page.keyboard.type(", 시험이름");
+  await page.keyboard.press("Tab");
+  await page.waitForFunction(([n]) => document.activeElement?.closest?.("tr")?.dataset.name === n && document.activeElement.dataset.f === "erp", [first]);
+  assert.match(await page.inputValue(cell(first, "kakao")), /시험이름/);
+  // 거래처 이름을 바꾸고 Tab → 바뀐 이름의 줄, 다음 칸(카톡 이름)
+  await page.click(cell(first, "name"));
+  await page.keyboard.press("Control+A");
+  await page.keyboard.type("포커스시험식당");
+  await page.keyboard.press("Tab");
+  await page.waitForFunction(() => document.activeElement?.closest?.("tr")?.dataset.name === "포커스시험식당" && document.activeElement.dataset.f === "kakao");
+  assert.deepEqual(await active(), ["포커스시험식당", "kakao"]);
+  assert.equal(await page.isVisible(`#clients-table tr[data-name="${first}"]`), false);
+  assert.equal((await page.textContent("#error")).trim(), "", "오류 띠가 뜨지 않는다");
+  assert.deepEqual(page.errors, []);
+  await ctx.close();
+});
+
 test("claude.ai 용 단일 HTML(web/build_artifact.py)이 만들어지고 그 안에서도 동작한다", async () => {
   const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "ordernote-artifact-")), "artifact.html");
   const r = spawnSync("python3", [path.join(ROOT, "web/build_artifact.py"), out], { encoding: "utf8" });

@@ -1075,10 +1075,14 @@ function renderClients() {
     </tr>`; }).join("") + `</tbody></table></div>`;
   box.querySelectorAll("input[data-f]").forEach((inp) => inp.addEventListener("change", async () => {
     const name = inp.closest("tr").dataset.name;
+    let renamed = null;
     try {
       if (inp.dataset.f === "name") {
         if (state.readOnly) throw new Error("거래처 이름은 오늘 작업을 편집 중인 사람만 바꿀 수 있습니다(오늘 주문에 붙은 결정도 함께 옮겨야 해서요).");
+        const before = new Set(Object.keys(ws.clients));
         Store.renameClient(ws, name, inp.value);
+        const to = Object.keys(ws.clients).find((k) => !before.has(k));
+        if (to) renamed = { from: name, to };
       }
       else if (inp.dataset.f === "kakao") ws.clients[name].표시이름 = inp.value.split(",").map((s) => s.trim().slice(0, 60)).filter((s) => s && s !== name);
       else if (inp.dataset.f === "erp") ws.clients[name].ERP코드 = inp.value.trim().slice(0, 30);
@@ -1095,7 +1099,8 @@ function renderClients() {
         ws.clients[name].직전주문 = out; ws.clients[name].직전주문일 = Store.today();
         if (miss.length) showError(`사전에 없는 표현은 뺐습니다: ${miss.join(", ")}`);
       }
-      touch(true); renderClients();
+      touch(true);
+      rerenderClientsKeepFocus(renamed);
     } catch (e) { showError(e.message); if (inp.dataset.f === "name") inp.value = name; if (inp.dataset.f === "phone") inp.value = Store.formatPhone(ws.clients[name]?.휴대폰); }
   }));
   box.querySelectorAll("[data-del]").forEach((b) => b.addEventListener("click", () => {
@@ -1103,6 +1108,33 @@ function renderClients() {
     b.dataset.armed = "1"; b.textContent = "정말 삭제";
     setTimeout(() => { delete b.dataset.armed; b.textContent = "삭제"; }, 3000);
   }));
+}
+
+/**
+ * 칸을 고친 뒤 표를 다시 그리되, 사람이 Tab·클릭으로 옮겨 간 칸에 커서를 돌려놓는다.
+ * 칸의 change 는 커서가 다음 칸으로 옮겨 가기 직전에 오므로, 바로 다시 그리면 옮겨 갈 칸이 사라져 커서가 없어진다.
+ * 그래서 한 박자 뒤(옮겨 간 다음)에 다시 그리고, 옮겨 간 칸(거래처 이름 + 칸 종류)을 새 표에서 찾아 커서와 선택 범위를 돌려놓는다.
+ * renamed = { from, to }: 거래처 이름을 바꾼 경우 그 줄은 새 이름으로 찾는다.
+ */
+function rerenderClientsKeepFocus(renamed) {
+  setTimeout(() => {
+    const a = document.activeElement;
+    let target = null;
+    if (a && a.matches && a.matches("#clients-table input[data-f]")) {
+      let row = a.closest("tr")?.dataset.name;
+      if (renamed && row === renamed.from) row = renamed.to;
+      let start = null, end = null;
+      try { start = a.selectionStart; end = a.selectionEnd; } catch { /* 선택 범위가 없는 칸 */ }
+      target = { row, f: a.dataset.f, start, end };
+    }
+    if (state.view !== "clients") return;
+    renderClients();
+    if (!target || !target.row) return;
+    const el = $(`#clients-table tr[data-name="${CSS.escape(target.row)}"] input[data-f="${target.f}"]`);
+    if (!el) return;
+    el.focus();
+    try { if (target.start != null) el.setSelectionRange(target.start, target.end); } catch { /* type=tel 등 */ }
+  }, 0);
 }
 
 function addClientRow() {
