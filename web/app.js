@@ -840,6 +840,8 @@ function newDay() {
     return;
   }
   clearTimeout(newDayArmed); newDayArmed = null; btn.textContent = "새 날 시작";
+  // 서버 모드: 지울 글에 들어 있는 카카오톡 채널 주문은 "가져갔다" 표시가 밀려 있어도 이미 처리한 것으로 남긴다(web/inbound-ui.js)
+  state.server?.inbound?.beforeNewDay();
   Store.newDay(state.ws);
   state.ws.session.deliveryDate = defaultDeliveryDate();
   state.result = null;
