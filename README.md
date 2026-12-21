@@ -204,7 +204,7 @@ select cron.schedule('ordernote-kakao-purge', '17 18 * * *', 'select public.kaka
 
 ### 알아 둘 한계
 - **같은 요청이 다시 오는 경우** — 카카오 요청에는 메시지 고유 번호가 없어, "같은 발신자가 같은 글을 60초 안에 또 보낸 것"을 같은 요청으로 보고 한 번만 저장합니다. 식당이 정말 같은 글을 60초 안에 두 번 보내면 한 번만 들어옵니다.
-- **가져온 뒤 '가져감' 표시가 실패하면**(가져오는 순간 연결이 끊긴 경우 등) 같은 글이 "받은 주문"에 다시 보일 수 있습니다. 다시 가져와도 같은 메시지는 파서가 한 번만 셉니다.
+- **가져온 뒤 '가져감' 표시가 실패하면**(가져오는 순간 연결이 끊긴 경우 등) 화면이 표시를 계속 다시 시도합니다. 새로고침했거나 다른 사람이 편집을 넘겨받았으면, 서버에 저장된 오늘 작업에 이미 들어 있는 받은 글을 찾아 표시를 마저 남깁니다. 표시가 밀린 채 "새 날 시작"을 눌러도, 지운 날에 가져온 글은 계속 표시를 시도하므로 새 날에 "받은 주문"으로 다시 보이지 않습니다. 그래도 다시 보일 수 있는 경우 — 새 날을 시작한 뒤 표시가 서버에 닿기 전에 창을 닫았거나, 가져온 뒤 그 발신자의 거래처를 바꾼 경우 — 에는 이미 처리한 주문인지 보고 가져오세요. 같은 날 다시 가져온 것은 파서가 한 번만 셉니다.
 - **사진 주문의 머리줄** — 사진은 같은 거래처의 글 주문에 묻히지 않게 `[거래처 · 사진]` 이라는 이름으로 들어가고, 이 이름이 그 거래처의 "카톡 이름"에 추가됩니다.
 - **받은 시각**은 서버가 받은 시각(한국 시간)입니다.
 - 카카오 쪽 동작 중 공식 문서로 확인하지 못한 네 가지(비인증 채널, 상담 채팅 중 수신, 사진의 `utterance`, 재전송)는 코드에서 가정하지 않았고, 배포 후 실제 채널로 확인해야 합니다(KAKAO_SETUP "배포 후 확인 목록").
@@ -247,7 +247,7 @@ node --test tests/db.test.mjs          # DB 구조·RLS: 다른 유통사 데이
 node --test tests/kakao-db.test.mjs    # 카카오 수신 DB: 다른 유통사 격리·중복·분당 제한·보관 기간, 가짜 요청 → 진짜 SQL (PostgreSQL 필요)
 node --test tests/e2e/local.e2e.mjs    # 화면: 서버 없는 모드·?demo=·claude.ai 빌드 (Playwright 필요)
 node --test tests/e2e/app.e2e.mjs      # 화면: 서버 모드 전체, 브라우저 2대 (PostgreSQL + Playwright, AI 부분은 Deno)
-node --test tests/e2e/kakao.e2e.mjs    # 화면: 가짜 카카오 요청 → 받은 주문 가져오기·발신자 지정·수신 설정, 브라우저 2대 (PostgreSQL + Playwright)
+node --test tests/e2e/kakao.e2e.mjs    # 화면: 가짜 카카오 요청 → 받은 주문 가져오기·발신자 지정·수신 설정·'가져감' 표시 실패 복구, 브라우저 2대 (PostgreSQL + Playwright)
 bash scripts/test.sh                   # 위 전부 (없는 도구의 테스트는 건너뜀)
 ```
 - DB 테스트는 일반 PostgreSQL 에 마이그레이션을 적용해 돌립니다(Supabase 전용 부분인 `auth.uid()`·역할은 `tests/db/stub_supabase.sql` 이 흉내). 접속 주소는 `TEST_DATABASE_URL`(데이터베이스를 만들 수 있는 계정). 예: `docker run -d -e POSTGRES_PASSWORD=test -p 5432:5432 postgres:16` 후 `TEST_DATABASE_URL=postgresql://postgres:test@127.0.0.1:5432/postgres`.

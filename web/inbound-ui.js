@@ -8,6 +8,11 @@
 //
 // 순서가 중요하다: ① 오늘 작업에 넣는다 → ② 서버 저장이 끝난 것을 확인한다 → ③ 그 다음에 "가져갔다"고 표시한다(kakao_take).
 // ③ 이 실패해도 주문은 사라지지 않는다 — 다시 가져오면 같은 메시지는 파서가 한 번만 센다. 반대 순서였다면 저장 실패 때 주문을 잃는다.
+// ③ 이 밀린 채로 두면 같은 주문이 두 번 들어갈 수 있는 두 경우를 막는다:
+//   - 새로고침·창 닫기로 밀린 표시를 잊었을 때: 작업 화면을 열거나 편집을 넘겨받으면, 서버에 저장된 오늘 작업에 이미 그대로 들어 있는
+//     받은 글을 찾아 표시를 마저 남긴다(reconcile).
+//   - 표시가 밀린 채 "새 날 시작"을 눌렀을 때: 지우기 직전 오늘 작업에 들어 있던 받은 글은 이미 처리한 것이므로, 글이 지워진 뒤에도
+//     표시를 계속 다시 시도한다(beforeNewDay). 이걸 하지 않으면 새 날에 어제 주문이 "받은 주문"으로 다시 보여 두 번 가져갈 수 있다.
 // 읽기 전용(다른 사람이 편집 중)으로 연 사람은 가져올 수 없다(버튼을 막고, 서버도 kakao_take 를 거절한다).
 // 화면에 넣는 글(받은 글·거래처 이름)은 전부 esc() 를 거친다. 받은 글은 데이터로만 다룬다.
 const Cloud = window.OrderNoteCloud;
@@ -35,7 +40,10 @@ export function createInbound(app, server) {
   let info = { count: 0, unknown_senders: 0, enabled: false };
   let busy = false, timer = null, started = false;
   let panel = null;                // 처음 보는 발신자 지정 창에 띄운 내용: { senders: [{…, messages: []}] }
-  let pendingTake = [];            // 오늘 작업에 넣었지만 아직 "가져갔다"고 표시하지 못한 묶음: { ids, marker }
+  let pendingTake = [];            // 오늘 작업에 넣었지만 아직 "가져갔다"고 표시하지 못한 묶음: { ids, marker, force }
+                                   //   force = 새 날을 시작해 글이 지워졌어도 표시를 계속 다시 시도한다(이미 처리한 주문)
+  let needReconcile = false;       // 작업 화면을 열었거나 편집을 넘겨받았다 → 다음 확인 때 오늘 작업과 받은 글을 한 번 맞춰 본다
+  let wasReadOnly = null;
   let settings = null, shownToken = "";   // shownToken: 방금 만든 주소의 토큰. 이 창을 닫으면 사라진다(서버에는 해시만 있다)
 
   const missing = (e) => !!e && (e.status === 404 || e.code === "PGRST202" || e.code === "42883" || e.pg === "42883");
@@ -46,6 +54,8 @@ export function createInbound(app, server) {
 
   // ------------------------------------------------------------ 주문 처리 탭: 건수 · 가져오기
   function render() {
+    if (wasReadOnly === true && !state.readOnly) needReconcile = true;   // 편집을 넘겨받았다: 앞 사람이 표시를 못 남긴 글이 있을 수 있다
+    wasReadOnly = !!state.readOnly;
     const box = $("#kakao-in");
     const waiting = new Set(pendingTake.flatMap((p) => p.ids)).size;
     const n = Math.max(0, (info.count || 0) - waiting);
@@ -68,6 +78,11 @@ export function createInbound(app, server) {
     try {
       await retryTake();
       info = await api.kakaoPendingCount();
+      if (needReconcile && !(info.count > 0)) needReconcile = false;
+      else if (needReconcile && canTake()) {
+        needReconcile = false;
+        if (await reconcile(currentText(), false)) info = await api.kakaoPendingCount();
+      }
     } catch (e) {
       if (missing(e)) available = false;     // 서버에 아직 2단계 DB 가 없다(화면만 먼저 배포된 경우): 조용히 숨긴다
       /* 연결 오류 등은 다음 확인 때 다시 */
@@ -81,18 +96,50 @@ export function createInbound(app, server) {
     if (el && info.enabled) el.textContent = "카카오톡 채널 수신 켜짐 · 붙여넣기도 그대로 · ERP 직접 연동 없음(엑셀 업로드)";
   }
 
-  /** 오늘 작업에 넣은 글이 서버에 저장됐는지: 올릴 것이 남아 있지 않고, 내가 편집자이고, 넣은 글이 오늘 작업에 그대로 있다. */
-  const savedWith = (marker) => !!server.sync && !server.sync.hasPending() && server.sync.isEditor && (state.ws?.session.ordersText || "").includes(marker);
+  const currentText = () => state.ws?.session.ordersText || "";
+  /** 지금 "가져갔다"고 표시해도 되는지: 올릴 것이 남아 있지 않고(오늘 작업이 서버에 저장됨), 내가 편집자다. */
+  const canTake = () => !!server.sync && !server.sync.hasPending() && server.sync.isEditor;
+  /** 오늘 작업에 넣은 글이 서버에 저장됐는지: 저장이 끝났고, 넣은 글이 오늘 작업에 그대로 있다. */
+  const savedWith = (marker) => canTake() && currentText().includes(marker);
 
   async function retryTake() {
     if (!pendingTake.length || !server.sync || server.sync.hasPending()) return;
     const rest = [];
     for (const p of pendingTake) {
-      if (!(state.ws?.session.ordersText || "").includes(p.marker)) continue;    // 넣은 글이 사라졌다(충돌로 되돌려졌거나 비웠다): 서버에 그대로 남겨 둔다
+      // 넣은 글이 사라졌다(충돌로 되돌려졌거나 비웠다): 서버에 그대로 남겨 둔다. 단 새 날 시작으로 지운 것(force)은 이미 처리한 주문이다
+      if (!p.force && !currentText().includes(p.marker)) continue;
       if (!server.sync.isEditor) { rest.push(p); continue; }
       try { await api.kakaoTake(server.clientId, p.ids); } catch { rest.push(p); }
     }
     pendingTake = rest;
+  }
+
+  /**
+   * 아직 "가져갔다"고 표시되지 않은 받은 글 중, text(오늘 작업의 글)에 가져온 모양 그대로 이미 들어 있는 것을 찾아 표시한다.
+   * 가져온 직후 표시가 실패한 채 새로고침했거나, 다른 창에서 가져오다 편집을 넘겨받은 경우를 바로잡는다.
+   *   force = false : 오늘 작업이 서버에 저장된 상태에서만 부른다(저장 안 된 글을 근거로 표시하면, 그 글이 되돌려질 때 주문을 잃는다).
+   *   force = true  : 새 날 시작 직전의 글. 그 날의 주문은 이미 처리했으므로 글이 지워진 뒤에도 표시를 계속 다시 시도한다.
+   * 거래처를 지정한 뒤 바꾼 발신자의 글은 머리줄이 달라져 찾지 못한다(그때는 지금처럼 "받은 주문"에 다시 보인다).
+   * 돌려주는 값: 찾은 건수.
+   */
+  async function reconcile(text, force) {
+    if (!String(text || "").trim()) return 0;
+    await loadScriptOnce("web/inbound.js", () => !!window.OrderNoteInbound);
+    const data = await api.kakaoPending(500);
+    const clientOf = new Map(data.senders.map((s) => [s.id, s.client_name]));
+    const hay = `\n${text}`;
+    const found = [];
+    for (const m of notWaiting(data.messages)) {
+      const client = clientOf.get(m.sender_id);
+      if (!client) continue;                                       // 거래처를 지정하지 않은 발신자의 글은 가져왔을 리 없다
+      const conv = Inbound().toOursText([m], () => client);
+      const marker = conv.text.trim();
+      if (conv.count && hay.includes(`\n${marker}`)) found.push({ ids: conv.ids, marker, force });
+    }
+    if (!found.length) return 0;
+    pendingTake.push(...found);
+    await retryTake();
+    return found.length;
   }
 
   /** 받은 메시지를 오늘 작업에 넣는다. 돌려주는 값: 넣은 건수. */
@@ -380,7 +427,7 @@ export function createInbound(app, server) {
   return {
     /** 작업 화면이 열렸을 때: 건수를 확인하고, 그 뒤로 주기적으로 확인한다. */
     start() {
-      started = true; available = true;
+      started = true; available = true; needReconcile = true;
       clearInterval(timer);
       timer = setInterval(() => { if (document.visibilityState === "visible" && state.view === "inbox") refresh(); }, POLL_MS);
       return refresh();
@@ -390,10 +437,23 @@ export function createInbound(app, server) {
       started = false;
       clearInterval(timer); timer = null;
       info = { count: 0, unknown_senders: 0, enabled: false }; pendingTake = []; settings = null; shownToken = "";
+      needReconcile = false; wasReadOnly = null;
       closePanel();
       $("#kakao-in").hidden = true;
       $("#kakao-card").hidden = true;
       $("#kakao-url").value = "";
+    },
+    /**
+     * "새 날 시작"으로 오늘 작업의 글을 지우기 직전에 부른다(app.js). 기다리지 않아도 된다.
+     * 지울 글에 들어 있는 받은 글은 이미 처리한 주문이므로, "가져갔다" 표시가 밀려 있으면 글이 지워진 뒤에도 계속 다시 시도한다.
+     * (밀린 표시를 잊은 채 새로고침했던 글도 여기서 서버의 받은 글과 맞춰 찾는다.)
+     */
+    beforeNewDay() {
+      if (!inWorkspace() || !available || !server.sync) return Promise.resolve();
+      const text = currentText();
+      for (const p of pendingTake) if (text.includes(p.marker)) p.force = true;
+      needReconcile = false;
+      return reconcile(text, true).catch(() => { /* 연결 오류: 이 창에서 밀린 것은 위에서 표시해 두었다 */ });
     },
     refresh, render, renderSettings,
     setupDoc: SETUP_DOC,
