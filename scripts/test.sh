@@ -35,6 +35,7 @@ if [ "$have_db" = 1 ]; then
   run node --test tests/ai-auto-db.test.mjs
   run node --test tests/ecount-db.test.mjs
   run node --test tests/ecount-send-db.test.mjs
+  run node --test tests/notify-db.test.mjs
 else skip "DB 테스트 (PostgreSQL 에 접속할 수 없음 — TEST_DATABASE_URL 을 지정하세요)"; fi
 
 if node -e "require('playwright')" >/dev/null 2>&1; then
